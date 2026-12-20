@@ -170,6 +170,37 @@ fn new_skips_ids_already_taken_in_the_same_second() {
 }
 
 #[test]
+fn failed_worktree_add_removes_the_claimed_session_dir() {
+    // Arrange: a post-checkout hook that fails makes `git worktree add` fail
+    // after the session dir was already claimed.
+    let fx = Fixture::new();
+    let hook = fx.repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Act
+    let out = fx.hwo(&["new"]);
+
+    // Assert: the claimed dir, branch, and worktree are all cleaned up.
+    assert!(!out.status.success(), "{out:?}");
+    let hwo = fx.hwo_dir();
+    let leftover = fs::read_dir(&hwo)
+        .map(|entries| entries.filter_map(|e| e.ok()).count())
+        .unwrap_or(0);
+    assert_eq!(leftover, 0, "orphan files in {}", hwo.display());
+    assert_eq!(fx.git(&fx.repo, &["branch", "--list", "feat/*"]), "");
+    let worktrees = fx.git(&fx.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+    let wt = fx.repo.join(".worktrees");
+    let entries = fs::read_dir(&wt)
+        .map(|entries| entries.filter_map(|e| e.ok()).count())
+        .unwrap_or(0);
+    assert_eq!(entries, 0, "orphan files in {}", wt.display());
+}
+
+#[test]
 fn failed_issue_snapshot_exits_three_without_a_worktree() {
     // Arrange
     let fx = Fixture::new();

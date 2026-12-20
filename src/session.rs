@@ -326,19 +326,27 @@ fn fetch(repo: &Repo, base: &str) -> Result<(), Outcome> {
     }
 }
 
-/// Claims the first free id from now: creating its branch is the atomic claim, then
-/// `git worktree add`. A failed add removes the worktree and branch it may have left.
+/// Claims the first free id from now by creating its `.git/hwo/<id>` dir atomically,
+/// then creates its branch and worktree. A failed add removes the worktree, branch,
+/// and claimed dir it may have left.
 fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
     let first = unix_now();
+    let parent = repo.common.join("hwo");
+    if !parent.exists() {
+        fs::create_dir_all(&parent).map_err(|e| io_fail(&parent, &e))?;
+    }
     for id in first..first + MAX_IDS {
         let s = repo.session(id);
-        if s.worktree.exists() || s.dir.exists() {
+        if s.worktree.exists() {
             continue;
         }
+        match fs::create_dir(&s.dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue, // id taken
+            Err(e) => return Err(io_fail(&s.dir, &e)),
+        }
         if let Err(e) = git(&repo.root, &["branch", "--no-track", &s.branch, start]) {
-            if repo.branch_exists(&s.branch)? {
-                continue; // a concurrent `new` claimed this id
-            }
+            let _ = fs::remove_dir_all(&s.dir);
             return Err(e);
         }
         let path = s.worktree.display().to_string();
@@ -346,6 +354,7 @@ fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
             // Best effort: the add may fail after checkout (e.g. a failing post-checkout hook).
             let _ = git(&repo.root, &["worktree", "remove", "--force", &path]);
             let _ = git(&repo.root, &["branch", "-D", &s.branch]);
+            let _ = fs::remove_dir_all(&s.dir);
             let hint = format!(
                 "make {} a writable directory (or remove it), then rerun `hwo session new`",
                 repo.root.join(".worktrees").display()
