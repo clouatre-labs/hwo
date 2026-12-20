@@ -76,16 +76,18 @@ Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
 | `hwo handoff check <stage>` | validates the file in place (agent wrote it directly) |
 | `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts |
 
-Validation is tolerant: required fields are type-checked, unknown fields are kept. Required fields start from what consumers read today and are finalized from `agents-shared/*.md` during implementation:
+Validation is tolerant: required fields are type-checked, unknown fields are kept (`#[serde(flatten)]` map); `invalid` hints name the field at fault. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
 
-| Stage | Required |
-|---|---|
-| scout | `recommendation`, `conventions`, `file_structure_summary`, `premise` |
-| guard | `recommendation`, `risk_analysis`, `warnings`, `issue_risk` |
-| plan | `session_id`, `worktree`, `branch`, `overview`, `complexity` (`simple`/`medium`/`complex`); the full key set when `complexity` is `medium` or `complex` |
-| build | `summary` |
-| check | `notes`, `issues`; `pr_url` optional |
-| progress | phase keys, `next_step`, `relay_count`, `relay_ready` |
+| Stage | File | Required |
+|---|---|---|
+| progress | `00-progress.json` | `session_id`, `phases` (map of `pending`/`in_progress`/`done`), `next_step`, `relay_count` (integer), `relay_ready` (bool) |
+| scout | `01a-research-scout.json` | `recommendation`, `conventions` (array), `file_structure_summary`, `premise.need.verdict` (`sound`/`diverges`/`falsified`), `premise.now.verdict` (`ready`/`blocked`) |
+| guard | `01b-research-guard.json` | `recommendation`, `risk_analysis` (array), `warnings` (array), `issue_risk.outcome_alternative` |
+| plan | `02-plan.json` | `session_id`, `worktree`, `branch`, `overview`, `complexity` (`simple`/`medium`/`complex`); when `medium` or `complex`, also `files`, `visual`, `steps`, `implementation_constraints`, `test_strategy`, `risks`, `external_facts`, `tooling`, `line_budget.total_max`, `commit_message`, `recommended_approach` |
+| build | `03-build.json` | `summary` |
+| check | `04-validation.json` | `verdict` (`pass`/`pass_with_notes`/`fail`), `notes`, `issues` (array); `pr_url` optional (string) |
+
+Fields without a type note are strings. `write` and `check` resolve the session as in section 3 (`--session <id>`, else the cwd); a missing file exits 2 with `error: missing` and a hint to re-spawn its author.
 
 ### gate
 
@@ -175,5 +177,4 @@ Validation of the cut-over: rerun the pi-log failure count above on sessions aft
 ## 8. Open items
 
 - Exact citation gate input (`--claims` file shape) from `x-gate-rules.citation_gate` and `agents-shared/coder-check.md`.
-- Final required fields per stage, read from `agents-shared/*.md`.
 - Verify live that clef-2 resolves "image N" references by `images[]` order (one red/blue PNG probe, as in decisions-judge-mcp#163); this affects multi-image `judge` calls only.
