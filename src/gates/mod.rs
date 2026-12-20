@@ -45,6 +45,9 @@ enum Gate {
         after_help = "Example: hwo gate visual  (reads 02-plan.json visual[] and shot-<name>.png)"
     )]
     Visual(visual::Args),
+    /// Confirm or soften CHECK's mechanical citation verdict with one Clef call
+    #[command(after_help = "Example: hwo gate citation --claims claims.json")]
+    Citation(citation::Args),
 }
 
 /// Model resolved once by [`run`] before any gate calls [`ask`].
@@ -61,6 +64,7 @@ pub fn run(args: Args) -> Outcome {
         Gate::Premise(args) => premise::run(&args),
         Gate::Plan(args) => plan::run(&args),
         Gate::Visual(args) => visual::run(&args),
+        Gate::Citation(args) => citation::run(&args),
     }
 }
 

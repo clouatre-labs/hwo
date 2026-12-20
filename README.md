@@ -21,6 +21,7 @@ hwo gate tier --proposed simple --files 2 --lines 40      # Clef decision gate
 hwo gate premise                                          # validate the scout premise verdict
 hwo gate plan --issue 3                                   # plan external facts vs issue
 hwo gate visual                                           # layout check of each shot-<name>.png
+hwo gate citation --claims claims.json                    # confirm or soften CHECK's citations
 hwo judge question.json                                   # raw Clef passthrough
 ```
 
@@ -29,7 +30,7 @@ Every command prints one compact JSON object on stdout. Errors print one `{"erro
 | Exit | Meaning |
 |---|---|
 | 0 | ok / proceed |
-| 1 | decision or refusal (gate stop, rework, defect; refused clean) |
+| 1 | decision or refusal (gate stop, rework, defect, citation fail; refused clean) |
 | 2 | invalid input (bad flags, unknown session, missing or invalid handoff) |
 | 3 | environment unavailable (`git` or `gh`; for `judge`, credentials or model) |
 

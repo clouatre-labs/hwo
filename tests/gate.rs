@@ -279,3 +279,70 @@ fn unknown_model_exits_two_in_any_gate() {
     }
     assert!(fs::read_dir(logs.path()).unwrap().next().is_none());
 }
+
+/// `hwo gate citation` offline over `claims`, logging into `logs`.
+fn citation(repo: &TempDir, logs: &TempDir, claims: &Value) -> Command {
+    let file = repo.path().join("claims.json");
+    fs::write(&file, claims.to_string()).unwrap();
+    let mut cmd = Command::cargo_bin("hwo").unwrap();
+    cmd.current_dir(repo.path())
+        .args(["gate", "citation", "--session", ID, "--claims"])
+        .arg(&file)
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env_remove("HWO_MODEL")
+        .env("HWO_LOG_DIR", logs.path());
+    cmd
+}
+
+#[test]
+fn citation_fallback_keeps_a_mechanical_fail_and_logs_one_row() {
+    // Arrange
+    let (repo, logs) = repo();
+    let claims = json!({"claims": [
+        {"anchor": "src/a.rs:3", "claim": "a", "verified": true},
+        {"anchor": "src/b.rs:9", "claim": "b", "verified": false},
+    ]});
+
+    // Act
+    let output = citation(&repo, &logs, &claims).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["gate"], "citation");
+    assert_eq!(report["verdict"], "fail");
+    assert_eq!(report["fallback"], true);
+    assert_eq!(report["disagreements"], json!([]));
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    for key in [
+        "stage",
+        "timestamp",
+        "issue",
+        "verdict",
+        "gate_decision",
+        "fallback",
+        "repo",
+    ] {
+        assert!(rows[0].get(key).is_some(), "missing {key}");
+    }
+    assert_eq!(rows[0]["stage"], "citation");
+    assert_eq!(rows[0]["disagreements"], json!([]));
+}
+
+#[test]
+fn citation_malformed_claims_exit_two_with_shape_hint() {
+    // Arrange
+    let (repo, logs) = repo();
+
+    // Act
+    let output = citation(&repo, &logs, &json!({"claims": [{"anchor": "a.rs:1"}]}))
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(err["hint"].as_str().unwrap().contains("\"verified\""));
+}
