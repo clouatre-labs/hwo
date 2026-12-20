@@ -10,6 +10,7 @@ mod premise;
 mod tier;
 mod visual;
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use clap::Subcommand;
@@ -19,6 +20,9 @@ use crate::{Code, Outcome, clef, log};
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Clef model (clef, clef-2, clef-flash); default: HWO_MODEL, else clef-2
+    #[arg(long, global = true)]
+    model: Option<String>,
     #[command(subcommand)]
     gate: Gate,
 }
@@ -30,23 +34,33 @@ enum Gate {
         after_help = "Example: hwo gate tier --proposed medium --files 3 --lines 40 --issue 7"
     )]
     Tier(tier::Args),
+    /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
+    #[command(after_help = "Example: hwo gate premise --session 1766100000")]
+    Premise(premise::Args),
     /// Check the plan's external facts against the issue snapshots, with one Clef call
     #[command(after_help = "Example: hwo gate plan --issue 10")]
     Plan(plan::Args),
 }
 
-/// Runs one `hwo gate`.
+/// Model resolved once by [`run`] before any gate calls [`ask`].
+static MODEL: OnceLock<&'static str> = OnceLock::new();
+
+/// Runs one `hwo gate`; an unknown `--model` or `HWO_MODEL` exits 2 before any gate work.
 pub fn run(args: Args) -> Outcome {
+    match clef::resolve_model(args.model.as_deref(), std::env::var("HWO_MODEL").ok()) {
+        Ok(model) => MODEL.get_or_init(|| model),
+        Err(outcome) => return outcome,
+    };
     match args.gate {
         Gate::Tier(args) => tier::run(&args),
+        Gate::Premise(args) => premise::run(&args),
         Gate::Plan(args) => plan::run(&args),
     }
 }
 
 /// One Clef request for a gate; `Err` is the fallback reason, never fatal.
 fn ask(body: &Value) -> Result<Value, String> {
-    let model = clef::resolve_model(None, std::env::var("HWO_MODEL").ok())
-        .map_err(|_| "unknown HWO_MODEL; set it to clef, clef-2 or clef-flash".to_string())?;
+    let model = *MODEL.get().ok_or("gate model not resolved")?;
     let creds = clef::credentials()
         .ok_or("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set")?;
     let mut body = body.clone();

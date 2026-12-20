@@ -151,3 +151,131 @@ fn missing_snapshot_exits_two_with_gh_hint() {
     let err: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(err["hint"].as_str().unwrap().contains("gh issue view 9"));
 }
+
+/// `hwo gate premise` offline on a scout handoff with these verdicts.
+fn premise(repo: &TempDir, logs: &TempDir, need: &str, now: &str) -> Command {
+    let scout = json!({
+        "recommendation": "r", "conventions": [], "file_structure_summary": "f",
+        "premise": {
+            "need": {"verdict": need, "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
+            "now": {"verdict": now, "preconditions": []},
+        },
+    });
+    let dir = repo.path().join(".git/hwo").join(ID);
+    fs::write(dir.join("01a-research-scout.json"), scout.to_string()).unwrap();
+    let mut cmd = Command::cargo_bin("hwo").unwrap();
+    cmd.current_dir(repo.path())
+        .args(["gate", "premise", "--session", ID])
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env_remove("HWO_MODEL")
+        .env("HWO_LOG_DIR", logs.path());
+    cmd
+}
+
+#[test]
+fn premise_fallback_lets_a_falsified_scout_stop() {
+    // Arrange
+    let (repo, logs) = repo();
+
+    // Act
+    let output = premise(&repo, &logs, "falsified", "ready")
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["gate"], "premise");
+    assert_eq!(report["decision"], "stop");
+    assert_eq!(report["verdict"], "falsified");
+    assert_eq!(report["fallback"], true);
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    for (key, value) in [
+        ("stage", json!("premise")),
+        ("gate_decision", json!("stop")),
+        ("fallback", json!(true)),
+        ("verdict", json!("falsified")),
+        ("proposed_verdict", Value::Null),
+        ("consistent", Value::Null),
+        ("issue", json!(7)),
+    ] {
+        assert_eq!(rows[0][key], value, "{key}");
+    }
+    assert!(rows[0]["repo"].is_string());
+}
+
+#[test]
+fn premise_fallback_proceeds_on_a_sound_scout() {
+    // Arrange
+    let (repo, logs) = repo();
+
+    // Act
+    let output = premise(&repo, &logs, "sound", "ready").output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["decision"], "proceed");
+    assert_eq!(report["fallback"], true);
+}
+
+#[test]
+fn premise_without_scout_exits_two_with_respawn_hint() {
+    // Arrange
+    let (repo, logs) = repo();
+    let mut cmd = premise(&repo, &logs, "sound", "ready");
+    fs::remove_file(
+        repo.path()
+            .join(".git/hwo")
+            .join(ID)
+            .join("01a-research-scout.json"),
+    )
+    .unwrap();
+
+    // Act
+    let output = cmd.output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(err["error"], "missing");
+    assert!(err["hint"].as_str().unwrap().contains("coder-scout"));
+}
+
+#[test]
+fn unknown_model_exits_two_in_any_gate() {
+    // Arrange
+    let (repo, logs) = repo();
+
+    // Act
+    let by_env = premise(&repo, &logs, "sound", "ready")
+        .env("HWO_MODEL", "gpt")
+        .output()
+        .unwrap();
+    let by_flag = tier(
+        &repo,
+        &logs,
+        &[
+            "--proposed",
+            "simple",
+            "--files",
+            "1",
+            "--lines",
+            "5",
+            "--model",
+            "gpt",
+        ],
+    )
+    .output()
+    .unwrap();
+
+    // Assert
+    for output in [by_env, by_flag] {
+        assert_eq!(output.status.code(), Some(2));
+        let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(err["hint"].as_str().unwrap().contains("clef-2"));
+    }
+    assert!(fs::read_dir(logs.path()).unwrap().next().is_none());
+}
