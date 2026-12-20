@@ -89,8 +89,8 @@ impl Stage {
     }
 }
 
-/// Stage types: they only describe the JSON (through schemars); `validate`
-/// checks a body against the generated schema, so fields are never read.
+/// Stage types: schemars derives the schema from them and `validate` deserializes
+/// a body into them, then drops it, so fields are never read.
 #[allow(dead_code)]
 mod types {
     use schemars::JsonSchema;
@@ -339,7 +339,7 @@ const PLAN_FULL_KEYS: [&str; 11] = [
     "recommended_approach",
 ];
 
-/// JSON Schema (2020-12) for a stage; `validate` checks bodies against it.
+/// JSON Schema (2020-12) for a stage, from the same types `validate` deserializes into.
 pub fn schema(stage: Stage) -> Value {
     let mut schema = match stage {
         Stage::Progress => schema_for!(types::Progress),
@@ -363,7 +363,7 @@ pub fn schema(stage: Stage) -> Value {
     schema
 }
 
-/// Drops keys the validator ignores (`title`, `format`, `items: true`,
+/// Drops keys delegates do not need (`title`, `format`, `items: true`,
 /// `additionalProperties: true`, `default` added by the Plan medium/complex
 /// fields' `#[serde(default)]`), so delegates read fewer tokens.
 fn strip(schema: &mut Value) {
@@ -510,7 +510,7 @@ fn log_handoff(repo: &session::Repo, stage: Stage, id: u64, ok: bool, fields: &[
     let _ = log::append(row, Some(repo));
 }
 
-/// `invalid` naming every failure and the exact rerun command.
+/// `invalid` naming the failing field(s) and the exact rerun command.
 fn invalid(stage: Stage, verb: &str, id: u64, reason: &str) -> Outcome {
     Outcome::fail(
         Code::Invalid,
