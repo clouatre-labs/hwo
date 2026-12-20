@@ -49,6 +49,15 @@ pub struct Rendered {
 }
 
 impl Outcome {
+    /// Builds a `Fail` outcome; `error` and `hint` accept `&str` or `String`.
+    pub fn fail(code: Code, error: impl Into<String>, hint: impl Into<String>) -> Outcome {
+        Outcome::Fail {
+            code,
+            error: error.into(),
+            hint: hint.into(),
+        }
+    }
+
     pub fn render(&self) -> Rendered {
         match self {
             Outcome::Report(code, value) => Rendered {
@@ -106,13 +115,10 @@ enum Noun {
 /// A clap usage error as one `{error, hint}`: clap's message, then its tips and usage line.
 fn usage_error(err: &clap::Error) -> Outcome {
     let text = err.render().to_string();
+    let first = text.lines().next().unwrap_or_default();
     let error = match err.kind() {
         ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => "missing subcommand",
-        _ => text
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches("error: "),
+        _ => first.trim_start_matches("error: "),
     };
     let mut hint: Vec<&str> = text
         .lines()
@@ -123,11 +129,7 @@ fn usage_error(err: &clap::Error) -> Outcome {
         })
         .collect();
     hint.push("For more information, try '--help'.");
-    Outcome::Fail {
-        code: Code::Invalid,
-        error: error.to_string(),
-        hint: hint.join("; "),
-    }
+    Outcome::fail(Code::Invalid, error, hint.join("; "))
 }
 
 fn main() -> ExitCode {

@@ -199,17 +199,14 @@ fn load(path: &str) -> Result<Vec<Claim>, Outcome> {
         serde_json::from_str::<Claims>(&t).map_err(|e| format!("invalid claims file {path}: {e}"))
     })
     .map(|c| c.claims)
-    .map_err(|error| Outcome::Fail {
-        code: Code::Invalid,
-        error,
-        hint: r#"write {"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}, then rerun"#.to_string(),
+    .map_err(|error| {
+        let hint = r#"write {"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}, then rerun"#;
+        Outcome::fail(Code::Invalid, error, hint)
     })
 }
 
-/// Runs `hwo gate citation`: one Clef call per 32 anchors, else fallback
-/// (the mechanical verdict stands); rejected anchors are reported, not sent.
-pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
-    let claims = load(&args.claims)?;
+/// Splits the claims into sendable excerpts and rejected anchors with their reason.
+fn excerpts<'a>(ctx: &Ctx, claims: &'a [Claim]) -> (Vec<Sent<'a>>, Vec<Value>) {
     let root =
         (ctx.session.worktree.canonicalize()).unwrap_or_else(|_| ctx.session.worktree.clone());
     let mut sent = Vec::new();
@@ -220,6 +217,14 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
             Err(reason) => rejected.push(json!({ "anchor": c.anchor, "reason": reason })),
         }
     }
+    (sent, rejected)
+}
+
+/// Runs `hwo gate citation`: one Clef call per 32 anchors, else fallback
+/// (the mechanical verdict stands); rejected anchors are reported, not sent.
+pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
+    let claims = load(&args.claims)?;
+    let (sent, rejected) = excerpts(ctx, &claims);
     let (answers, error) = if sent.is_empty() {
         (Value::Null, None)
     } else {

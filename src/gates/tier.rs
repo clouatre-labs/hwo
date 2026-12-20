@@ -210,6 +210,22 @@ pub fn highest(proposed: Tier, answers: &[Answer]) -> Option<(Tier, &'static str
         .reduce(|best, next| if next.0 > best.0 { next } else { best })
 }
 
+/// Tier and decision: the judge's highest answer, else confirm on a streak skip, else the
+/// mechanical fallback; plus that answer.
+fn resolve<'a>(
+    args: &Args,
+    parsed: Option<&'a [Answer]>,
+    skipped: bool,
+) -> (Tier, &'static str, Option<&'a Answer>) {
+    let best = parsed.and_then(|answers| highest(args.proposed, answers));
+    let (tier, decision) = match (best, skipped) {
+        (Some((tier, decision, _)), _) => (tier, decision),
+        (None, true) => (args.proposed, "confirm"),
+        (None, false) => fallback(args.proposed, args.files, args.lines),
+    };
+    (tier, decision, best.map(|(_, _, answer)| answer))
+}
+
 /// Runs `hwo gate tier`: streak skip, else one Clef call, else fallback.
 pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let issues = ctx.issues(&args.issues);
@@ -225,15 +241,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
             "a valid `tier_<N>` choice per issue",
         )
     };
-    let best = parsed
-        .as_deref()
-        .and_then(|answers| highest(proposed, answers));
-    let (tier, decision) = match (best, skipped) {
-        (Some((tier, decision, _)), _) => (tier, decision),
-        (None, true) => (proposed, "confirm"),
-        (None, false) => fallback(proposed, files, lines),
-    };
-    let answer = best.map(|(_, _, answer)| answer);
+    let (tier, decision, answer) = resolve(args, parsed.as_deref(), skipped);
     let row = json!({
         "issue": issue_field(&issues),
         "tier": tier,

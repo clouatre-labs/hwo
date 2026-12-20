@@ -15,10 +15,11 @@ fn exec(dir: &Path, program: &str, args: &[&str]) -> Result<Output, Outcome> {
         .args(args)
         .current_dir(dir)
         .output()
-        .map_err(|e| Outcome::Fail {
-            code: Code::Unavailable,
-            error: format!("cannot run {program} in {}: {e}", dir.display()),
-            hint: format!("install {program}, put it on PATH and run hwo inside a git repository"),
+        .map_err(|e| {
+            let error = format!("cannot run {program} in {}: {e}", dir.display());
+            let hint =
+                format!("install {program}, put it on PATH and run hwo inside a git repository");
+            Outcome::fail(Code::Unavailable, error, hint)
         })
 }
 
@@ -29,26 +30,24 @@ pub fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, Outcome> 
     if out.status.success() {
         return String::from_utf8(out.stdout)
             .map(|text| text.trim().to_string())
-            .map_err(|_| Outcome::Fail {
-                code: Code::Unavailable,
-                error: format!("`{command}` printed a non-UTF-8 path"),
-                hint: format!(
+            .map_err(|_| {
+                let error = format!("`{command}` printed a non-UTF-8 path");
+                let hint = format!(
                     "move the repository to a path with only UTF-8 characters (now {}), then rerun",
                     dir.display()
-                ),
+                );
+                Outcome::fail(Code::Unavailable, error, hint)
             });
     }
-    Err(Outcome::Fail {
-        code: Code::Unavailable,
-        error: format!(
-            "`{command}` failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
-        hint: format!(
-            "run `{command}` in {} to see the cause, fix it, then rerun",
-            dir.display()
-        ),
-    })
+    let error = format!(
+        "`{command}` failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let hint = format!(
+        "run `{command}` in {} to see the cause, fix it, then rerun",
+        dir.display()
+    );
+    Err(Outcome::fail(Code::Unavailable, error, hint))
 }
 
 /// Runs git and returns its trimmed stdout.

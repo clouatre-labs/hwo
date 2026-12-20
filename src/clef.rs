@@ -29,6 +29,7 @@ const BACKOFF: Duration = Duration::from_millis(500);
 const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
 /// Cloudflare 429 error codes for an exhausted daily allocation: never retried.
 const QUOTA_CODES: [u64; 2] = [3036, 4006];
+const API: &str = "https://api.cloudflare.com/client/v4/accounts";
 const NO_CREDENTIALS: &str = "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set";
 const MIB: u64 = 1024 * 1024;
 
@@ -60,11 +61,7 @@ pub struct JudgeArgs {
 
 /// Invalid input: exit 2 with the error and the exact fix.
 fn invalid(error: impl Into<String>, hint: impl Into<String>) -> Outcome {
-    Outcome::Fail {
-        code: Code::Invalid,
-        error: error.into(),
-        hint: hint.into(),
-    }
+    Outcome::fail(Code::Invalid, error, hint)
 }
 
 /// `hwo judge`: validate, normalize, load images, then one Clef request.
@@ -126,9 +123,8 @@ fn prepare(args: &JudgeArgs) -> Result<(&'static str, Value, Vec<String>), Outco
 
 fn read_input(path: Option<&Path>) -> Result<String, String> {
     let mut text = String::new();
-    match path {
+    match path.filter(|p| *p != Path::new("-")) {
         None => std::io::stdin().read_to_string(&mut text).map(|_| text),
-        Some(p) if p == Path::new("-") => std::io::stdin().read_to_string(&mut text).map(|_| text),
         Some(p) => std::fs::read_to_string(p),
     }
     .map_err(|e| format!("cannot read judge body: {e}"))
@@ -186,14 +182,14 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
         };
         return Err(invalid(format!("unrecognized field \"{key}\""), hint));
     }
-    match body.get("state") {
-        Some(Value::Object(_) | Value::Array(_) | Value::String(_)) => {}
-        _ => {
-            return Err(invalid(
-                "\"state\" is missing or not an object, array, or string",
-                "add \"state\": the application state the questions judge, as a JSON object, array, or string",
-            ));
-        }
+    if !matches!(
+        body.get("state"),
+        Some(Value::Object(_) | Value::Array(_) | Value::String(_))
+    ) {
+        return Err(invalid(
+            "\"state\" is missing or not an object, array, or string",
+            "add \"state\": the application state the questions judge, as a JSON object, array, or string",
+        ));
     }
     let Some(Value::Object(questions)) = body.remove("questions") else {
         return Err(invalid(
@@ -201,6 +197,15 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
             MAP_HINT,
         ));
     };
+    let (out, normalized) = normalize_questions(questions)?;
+    body.insert("questions".into(), Value::Object(out));
+    Ok((body, normalized))
+}
+
+/// Normalizes and validates each question spec; enforces the entry-count limits.
+fn normalize_questions(
+    questions: Map<String, Value>,
+) -> Result<(Map<String, Value>, Vec<String>), Outcome> {
     if questions.is_empty() {
         return Err(invalid("\"questions\" is empty", MAP_HINT));
     }
@@ -222,8 +227,7 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
         })?;
         out.insert(name, spec);
     }
-    body.insert("questions".into(), Value::Object(out));
-    Ok((body, normalized))
+    Ok((out, normalized))
 }
 
 /// Port of `normalizeSpec`: drop null criteria, rewrite noul `{yes, no}` to
@@ -236,31 +240,21 @@ fn normalize_spec(name: &str, spec: Value, normalized: &mut Vec<String>) -> Valu
         spec.remove("criteria");
         normalized.push(format!("{name}: dropped null criteria"));
     }
-    let keys = match spec.get("criteria") {
-        Some(Value::Object(c)) if c.values().all(Value::is_string) => {
-            let mut keys: Vec<&str> = c.keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            Some(keys.join(","))
-        }
+    let keys = criteria_keys(&spec);
+    let yes_no = keys.as_deref() == Some("no,yes");
+    let inferred = match spec.get("criteria") {
+        _ if spec.contains_key("type") => None,
+        Some(Value::Array(a)) if a.len() >= 2 => Some("score"),
+        _ if keys.as_deref() == Some("false,true") || yes_no => Some("noul"),
+        Some(Value::Object(_)) => Some("choice"),
         _ => None,
     };
-    let yes_no = keys.as_deref() == Some("no,yes");
-    let typ = spec.get("type").cloned();
-    if typ.is_none() {
-        let inferred = match spec.get("criteria") {
-            Some(Value::Array(a)) if a.len() >= 2 => Some("score"),
-            _ if keys.as_deref() == Some("false,true") || yes_no => Some("noul"),
-            Some(Value::Object(_)) => Some("choice"),
-            _ => None,
-        };
-        if let Some(t) = inferred {
-            spec.insert("type".into(), json!(t));
-            normalized.push(format!("{name}: inferred type {t}"));
-        }
+    if let Some(t) = inferred {
+        spec.insert("type".into(), json!(t));
+        normalized.push(format!("{name}: inferred type {t}"));
     }
-    let is_noul = spec.get("type") == Some(&json!("noul"));
     if yes_no
-        && is_noul
+        && spec.get("type") == Some(&json!("noul"))
         && let Some(Value::Object(c)) = spec.get_mut("criteria")
     {
         let yes = c.remove("yes").unwrap_or_default();
@@ -272,6 +266,18 @@ fn normalize_spec(name: &str, spec: Value, normalized: &mut Vec<String>) -> Valu
         ));
     }
     Value::Object(spec)
+}
+
+/// Sorted, comma-joined keys of an all-string criteria object, else `None`.
+fn criteria_keys(spec: &Map<String, Value>) -> Option<String> {
+    match spec.get("criteria") {
+        Some(Value::Object(c)) if c.values().all(Value::is_string) => {
+            let mut keys: Vec<&str> = c.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            Some(keys.join(","))
+        }
+        _ => None,
+    }
 }
 
 /// Port of the zod spec and `specRefinements`: `Err((field path, hint))`.
@@ -298,27 +304,26 @@ fn validate_spec(name: &str, spec: &Value) -> Result<(), (String, String)> {
         return Err((format!(".{key}"), hint));
     }
     let criteria = spec.get("criteria");
-    if !matches!(criteria, None | Some(Value::Object(_) | Value::Array(_))) {
-        return fail(".criteria", CRITERIA_HINT);
-    }
-    if let Some(Value::Object(c)) = criteria
-        && c.len() > 255
-    {
-        return fail(
+    match criteria {
+        Some(Value::Object(c)) if c.len() > 255 => fail(
             ".criteria",
             "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
-        );
-    }
-    if let Some(Value::Array(a)) = criteria
-        && a.len() > 10
-    {
-        return fail(
+        ),
+        Some(Value::Array(a)) if a.len() > 10 => fail(
             ".criteria",
             "score criteria supports at most 10 levels; reduce levels or split into multiple score questions",
-        );
-    }
+        ),
+        None | Some(Value::Object(_) | Value::Array(_)) => Ok(()),
+        Some(_) => fail(".criteria", CRITERIA_HINT),
+    }?;
+    validate_type_criteria(validate_type(spec)?, criteria)
+}
+
+/// The question `type`, once it and its `instructions` are valid.
+fn validate_type(spec: &Map<String, Value>) -> Result<&str, (String, String)> {
+    let fail = |field: &str, hint: &str| Err((field.to_string(), hint.to_string()));
     let typ = match spec.get("type") {
-        None if matches!(criteria, Some(Value::Array(_))) => {
+        None if matches!(spec.get("criteria"), Some(Value::Array(_))) => {
             return fail(".criteria", CRITERIA_HINT);
         }
         None => return fail(".type", r#"missing "type" (noul|choice|score)"#),
@@ -326,23 +331,24 @@ fn validate_spec(name: &str, spec: &Value) -> Result<(), (String, String)> {
         Some(_) => return fail(".type", r#""type" must be "noul", "choice" or "score""#),
     };
     match spec.get("instructions") {
-        Some(Value::String(s)) if !s.is_empty() => {}
-        Some(Value::Object(_) | Value::Array(_)) => {}
-        None | Some(Value::Null) => {
-            return Err((
-                ".instructions".into(),
-                format!(
-                    r#"{typ} question requires "instructions"; add instructions text naming the question"#
-                ),
-            ));
-        }
-        Some(_) => {
-            return fail(
-                ".instructions",
-                r#""instructions" must be a string or JSON structure naming the question"#,
-            );
-        }
+        Some(Value::String(s)) if !s.is_empty() => Ok(typ),
+        Some(Value::Object(_) | Value::Array(_)) => Ok(typ),
+        None | Some(Value::Null) => Err((
+            ".instructions".into(),
+            format!(
+                r#"{typ} question requires "instructions"; add instructions text naming the question"#
+            ),
+        )),
+        Some(_) => fail(
+            ".instructions",
+            r#""instructions" must be a string or JSON structure naming the question"#,
+        ),
     }
+}
+
+/// Checks `criteria` matches what the question `type` requires.
+fn validate_type_criteria(typ: &str, criteria: Option<&Value>) -> Result<(), (String, String)> {
+    let fail = |field: &str, hint: &str| Err((field.to_string(), hint.to_string()));
     match (typ, criteria) {
         ("choice", Some(Value::Object(c))) if c.len() < 2 => fail(
             ".criteria",
@@ -385,34 +391,19 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("image/png"),
         [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => Some("image/webp"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, rest @ ..] if rest.starts_with(b"WEBP") => {
+            Some("image/webp")
+        }
         _ => None,
     }
 }
 
 /// Check image file sizes against the model's limits.
 fn check_image_sizes(model: &str, sizes: &[u64]) -> Result<(), Outcome> {
-    let (max, per_image, total) = image_limits(model);
-    if sizes.len() > max {
+    let ((max, per_image, total), n) = (image_limits(model), sizes.len());
+    if n > max {
         return Err(invalid(
-            format!(
-                "{model} accepts at most {max} images per request; got {}",
-                sizes.len()
-            ),
+            format!("{model} accepts at most {max} images per request; got {n}"),
             "pass fewer --image files or split the question into several judge calls",
         ));
     }
@@ -443,26 +434,20 @@ fn check_image_sizes(model: &str, sizes: &[u64]) -> Result<(), Outcome> {
 
 /// Size-check, sniff and encode images as data URLs, in `--image` order.
 pub fn load_images(paths: &[PathBuf], model: &str) -> Result<Vec<String>, Outcome> {
-    let mut sizes = Vec::with_capacity(paths.len());
-    for path in paths {
-        let meta = std::fs::metadata(path).map_err(|e| {
-            invalid(
-                format!("cannot read image {}: {e}", path.display()),
-                "pass an existing local PNG, JPEG or WebP file with --image <path>",
-            )
-        })?;
-        sizes.push(meta.len());
-    }
+    let unreadable = |path: &Path, e: std::io::Error| {
+        invalid(
+            format!("cannot read image {}: {e}", path.display()),
+            "pass an existing local PNG, JPEG or WebP file with --image <path>",
+        )
+    };
+    let sizes = (paths.iter())
+        .map(|p| Ok(std::fs::metadata(p).map_err(|e| unreadable(p, e))?.len()))
+        .collect::<Result<Vec<_>, Outcome>>()?;
     check_image_sizes(model, &sizes)?;
     paths
         .iter()
         .map(|path| {
-            let bytes = std::fs::read(path).map_err(|e| {
-                invalid(
-                    format!("cannot read image {}: {e}", path.display()),
-                    "pass an existing local PNG, JPEG or WebP file with --image <path>",
-                )
-            })?;
+            let bytes = std::fs::read(path).map_err(|e| unreadable(path, e))?;
             let mime = sniff_mime(&bytes).ok_or_else(|| {
                 invalid(
                     format!("{} is not a PNG, JPEG or WebP file", path.display()),
@@ -557,21 +542,16 @@ impl Clef {
         let secs = if body.get("images").is_some() { 60 } else { 30 };
         let deadline = Instant::now() + timeout.unwrap_or(Duration::from_secs(secs));
         let left = || deadline.saturating_duration_since(Instant::now());
-        let url = format!(
-            "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/@cf/cloudflare/{}",
-            creds.account_id, self.model
-        );
+        let url = [API, &creds.account_id, "ai/run/@cf/cloudflare", self.model].join("/");
         let mut attempt = 0;
-        loop {
+        let result = loop {
             let sent = (self.agent.post(&url).config())
                 .timeout_global(Some(left()))
                 .build()
                 .header("Authorization", &format!("Bearer {}", creds.token))
                 .send_json(&body);
             let (delay, error) = match sent {
-                Err(ureq::Error::Timeout(t)) => {
-                    return Err(redact(&format!("timeout: {t}"), &creds));
-                }
+                Err(ureq::Error::Timeout(t)) => break Err(format!("timeout: {t}")),
                 Err(e) => (retry_delay(None, attempt), e.to_string()),
                 Ok(mut response) => {
                     let status = response.status().as_u16();
@@ -581,7 +561,7 @@ impl Clef {
                     let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
                     let result = unwrap_envelope(status, &payload, self.model);
                     if status != 429 || quota_exhausted(&payload) {
-                        return result.map_err(|e| redact(&e, &creds));
+                        break result;
                     }
                     let error = result.err().unwrap_or_else(|| format!("HTTP {status}"));
                     (retry_delay(wait, attempt), error)
@@ -589,10 +569,11 @@ impl Clef {
             };
             match delay.filter(|d| *d < left()) {
                 Some(delay) => std::thread::sleep(delay),
-                None => return Err(redact(&error, &creds)),
+                None => break Err(error),
             }
             attempt += 1;
-        }
+        };
+        result.map_err(|e| redact(&e, &creds))
     }
 }
 
