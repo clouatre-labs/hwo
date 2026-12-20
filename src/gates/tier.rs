@@ -484,6 +484,23 @@ mod tests {
     }
 
     #[test]
+    fn streak_ignores_interleaved_handoff_rows() {
+        // Arrange: 20 confirm tier rows, each followed by a dozen handoff rows
+        let mut log = Vec::new();
+        for _ in 0..20 {
+            log.push(json!({"stage": "tier", "gate_decision": "confirm", "fallback": false}));
+            for _ in 0..12 {
+                log.push(json!({
+                    "stage": "handoff", "handoff": "plan", "ok": true, "fields": []
+                }));
+            }
+        }
+
+        // Act / Assert
+        assert!(streak(Tier::Simple, &log));
+    }
+
+    #[test]
     fn streak_ignores_skipped_and_fallback_rows_and_breaks_on_change() {
         // Arrange
         let mut log = rows(&["confirm"; 19]);

@@ -14,7 +14,7 @@ use clap::{Subcommand, ValueEnum};
 use schemars::schema_for;
 use serde_json::{Map, Value, json};
 
-use crate::{Code, Outcome, session};
+use crate::{Code, Outcome, log, session};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -342,8 +342,8 @@ fn strip(schema: &mut Value) {
 }
 
 /// Validate a handoff body; returns it with a check verdict normalized, or
-/// every failing field with its path, joined by `; `.
-pub fn validate(stage: Stage, value: &Value) -> Result<Value, String> {
+/// every failing field as a `(path, reason)` pair.
+pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, String)>> {
     let mut value = value.clone();
     if stage == Stage::Check {
         normalize_verdict(&mut value);
@@ -354,8 +354,17 @@ pub fn validate(stage: Stage, value: &Value) -> Result<Value, String> {
     if errors.is_empty() {
         Ok(value)
     } else {
-        Err(errors.join("; "))
+        Err(errors)
     }
+}
+
+/// `path: reason` for each failing field, joined by `; `: the stderr error text.
+fn join_errors(errors: &[(String, String)]) -> String {
+    errors
+        .iter()
+        .map(|(path, reason)| format!("{path}: {reason}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The skill's prose forms (`PASS`, `PASS WITH NOTES`, `FAIL`) to the enum value.
@@ -371,7 +380,13 @@ fn normalize_verdict(value: &mut Value) {
 
 /// Push `path: reason` for each way `value` breaks `schema`, covering the
 /// keywords schemars emits for the stage types plus the plan's `if`/`then`.
-fn check_value(root: &Value, schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) {
+fn check_value(
+    root: &Value,
+    schema: &Value,
+    value: &Value,
+    path: &str,
+    errors: &mut Vec<(String, String)>,
+) {
     if let Some(name) = schema["$ref"]
         .as_str()
         .and_then(|r| r.strip_prefix("#/$defs/"))
@@ -380,7 +395,7 @@ fn check_value(root: &Value, schema: &Value, value: &Value, path: &str, errors: 
     }
     let at = if path.is_empty() { "top level" } else { path };
     if let Some(mismatch) = type_mismatch(schema, value) {
-        errors.push(format!("{at}: {mismatch}"));
+        errors.push((at.to_string(), mismatch));
         return;
     }
     if let Some(allowed) = schema["enum"].as_array()
@@ -388,12 +403,18 @@ fn check_value(root: &Value, schema: &Value, value: &Value, path: &str, errors: 
     {
         let allowed: Vec<String> = allowed.iter().map(Value::to_string).collect();
         let allowed = allowed.join(", ");
-        errors.push(format!("{at}: expected one of {allowed}, got {value}"));
+        errors.push((
+            at.to_string(),
+            format!("expected one of {allowed}, got {value}"),
+        ));
     }
     if let (Some(min), Some(n)) = (schema["minimum"].as_f64(), value.as_f64())
         && n < min
     {
-        errors.push(format!("{at}: {value} is below the minimum {min}"));
+        errors.push((
+            at.to_string(),
+            format!("{value} is below the minimum {min}"),
+        ));
     }
     if let (Some(items), Some(array)) = (schema.get("items"), value.as_array()) {
         for (i, item) in array.iter().enumerate() {
@@ -418,7 +439,7 @@ fn check_object(
     schema: &Value,
     object: &Map<String, Value>,
     path: &str,
-    errors: &mut Vec<String>,
+    errors: &mut Vec<(String, String)>,
 ) {
     let at = |key: &str| {
         if path.is_empty() {
@@ -430,7 +451,7 @@ fn check_object(
     let required = schema["required"].as_array().into_iter().flatten();
     for key in required.filter_map(Value::as_str) {
         if !object.contains_key(key) {
-            errors.push(format!("{}: missing", at(key)));
+            errors.push((at(key), "missing".to_string()));
         }
     }
     let properties = schema["properties"].as_object();
@@ -443,10 +464,9 @@ fn check_object(
                     .flat_map(|p| p.keys())
                     .map(String::as_str)
                     .collect();
-                errors.push(format!(
-                    "{}: unknown key, expected one of {}",
+                errors.push((
                     at(key),
-                    known.join(", ")
+                    format!("unknown key, expected one of {}", known.join(", ")),
                 ));
             }
             None => {}
@@ -479,9 +499,9 @@ fn type_of(value: &Value) -> &'static str {
     }
 }
 
-/// Session id and dir from `--session` or the cwd (SPEC §3), dir created if absent.
-fn session_dir(id: Option<u64>) -> Result<(u64, PathBuf), Outcome> {
-    let (_, session) = session::resolve(id)?;
+/// Repo, session id and dir from `--session` or the cwd (SPEC §3), dir created if absent.
+fn session_dir(id: Option<u64>) -> Result<(session::Repo, u64, PathBuf), Outcome> {
+    let (repo, session) = session::resolve(id)?;
     fs::create_dir_all(&session.dir).map_err(|e| {
         Outcome::fail(
             Code::Unavailable,
@@ -489,7 +509,21 @@ fn session_dir(id: Option<u64>) -> Result<(u64, PathBuf), Outcome> {
             "check permissions on the git common dir",
         )
     })?;
-    Ok((session.id, session.dir))
+    Ok((repo, session.id, session.dir))
+}
+
+/// One decision-log row per `handoff check` or `handoff write` call, naming the fields
+/// the stderr hint names when invalid; any log failure is swallowed so stdout, stderr
+/// and the exit code of the handoff command stay unchanged.
+fn log_handoff(repo: &session::Repo, stage: Stage, id: u64, ok: bool, fields: &[String]) {
+    let row = json!({
+        "stage": "handoff",
+        "session": id.to_string(),
+        "handoff": stage.name(),
+        "ok": ok,
+        "fields": fields,
+    });
+    let _ = log::append(row, Some(repo));
 }
 
 /// `invalid` naming every failure and the exact rerun command.
@@ -556,7 +590,7 @@ fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
 }
 
 fn write(stage: Stage, session: Option<u64>) -> Outcome {
-    let (id, dir) = match session_dir(session) {
+    let (repo, id, dir) = match session_dir(session) {
         Ok(found) => found,
         Err(outcome) => return outcome,
     };
@@ -566,11 +600,17 @@ fn write(stage: Stage, session: Option<u64>) -> Outcome {
     }
     let value: Value = match serde_json::from_str(&input) {
         Ok(value) => value,
-        Err(e) => return invalid(stage, "write", id, &format!("stdin is not JSON: {e}")),
+        Err(e) => {
+            log_handoff(&repo, stage, id, false, &[]);
+            return invalid(stage, "write", id, &format!("stdin is not JSON: {e}"));
+        }
     };
     let valid = match validate(stage, &value) {
         Ok(valid) => valid,
-        Err(reason) => return invalid(stage, "write", id, &reason),
+        Err(errors) => {
+            log_handoff(&repo, stage, id, false, &paths(&errors));
+            return invalid(stage, "write", id, &join_errors(&errors));
+        }
     };
     let verdict = valid.get("verdict").filter(|_| stage == Stage::Check);
     let path = dir.join(stage.file());
@@ -581,25 +621,45 @@ fn write(stage: Stage, session: Option<u64>) -> Outcome {
             "check permissions and free space in the session dir",
         );
     }
+    log_handoff(&repo, stage, id, true, &[]);
     report(&path, stage)
 }
 
 fn check(stage: Stage, session: Option<u64>) -> Outcome {
-    let (id, dir) = match session_dir(session) {
+    let (repo, id, dir) = match session_dir(session) {
         Ok(found) => found,
         Err(outcome) => return outcome,
     };
     let path = dir.join(stage.file());
-    match read(stage, &dir, id) {
-        Ok(Some(_)) => report(&path, stage),
-        Ok(None) => missing(&path, stage),
-        Err(outcome) => outcome,
+    match validated(stage, &dir, id) {
+        Ok(Some(_)) => {
+            log_handoff(&repo, stage, id, true, &[]);
+            report(&path, stage)
+        }
+        Ok(None) => {
+            log_handoff(&repo, stage, id, false, &[]);
+            missing(&path, stage)
+        }
+        Err((outcome, fields)) => {
+            if let Some(fields) = fields {
+                log_handoff(&repo, stage, id, false, &fields);
+            }
+            outcome
+        }
     }
 }
 
 /// The `stage` handoff in session `id`'s `dir`, as `hwo handoff check` validates it;
 /// `None` when absent. Shared with the gates so both report the same errors.
 pub fn read(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Outcome> {
+    validated(stage, dir, id).map_err(|(outcome, _fields)| outcome)
+}
+
+/// `read`'s and `check`'s shared file read, parse and validate: the value, or the
+/// `check`-invalid `Outcome` alongside the failing field paths to log (empty for a
+/// file that is not JSON; `None` for an unreadable file, an environment failure).
+type Failure = (Outcome, Option<Vec<String>>);
+fn validated(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Failure> {
     let path = dir.join(stage.file());
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -607,18 +667,23 @@ pub fn read(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Outcome>
         Err(e) => {
             let error = format!("cannot read {}: {e}", path.display());
             let hint = "check permissions on the session dir";
-            return Err(Outcome::fail(Code::Unavailable, error, hint));
+            return Err((Outcome::fail(Code::Unavailable, error, hint), None));
         }
     };
-    let reason = match serde_json::from_str(&text) {
+    let (reason, fields) = match serde_json::from_str(&text) {
         Ok(value) => match validate(stage, &value) {
             Ok(_) => return Ok(Some(value)),
-            Err(reason) => reason,
+            Err(errors) => (join_errors(&errors), paths(&errors)),
         },
-        Err(e) => format!("file is not JSON: {e}"),
+        Err(e) => (format!("file is not JSON: {e}"), Vec::new()),
     };
     let reason = format!("{}: {reason}", path.display());
-    Err(invalid(stage, "check", id, &reason))
+    Err((invalid(stage, "check", id, &reason), Some(fields)))
+}
+
+/// The failing field paths of `validate`'s errors, in order.
+fn paths(errors: &[(String, String)]) -> Vec<String> {
+    errors.iter().map(|(path, _)| path.clone()).collect()
 }
 
 /// A required `stage` handoff absent at `path`: exit 2 with a re-spawn hint.
@@ -733,7 +798,7 @@ mod tests {
             break_it(&mut input);
 
             // Act
-            let err = validate(stage, &input).unwrap_err();
+            let err = join_errors(&validate(stage, &input).unwrap_err());
 
             // Assert
             assert!(err.starts_with(expected), "{}: {err}", stage.name());
@@ -749,7 +814,7 @@ mod tests {
         input["premise"].as_object_mut().unwrap().remove("now");
 
         // Act
-        let err = validate(Stage::Scout, &input).unwrap_err();
+        let err = join_errors(&validate(Stage::Scout, &input).unwrap_err());
 
         // Assert
         assert_eq!(
@@ -767,7 +832,7 @@ mod tests {
         input["steps"] = json!([{"do": "x"}]);
 
         // Act
-        let err = validate(Stage::Plan, &input).unwrap_err();
+        let err = join_errors(&validate(Stage::Plan, &input).unwrap_err());
 
         // Assert
         assert!(
@@ -822,7 +887,7 @@ mod tests {
     #[test]
     fn non_object_body_is_invalid() {
         // Arrange / Act
-        let err = validate(Stage::Progress, &json!([1])).unwrap_err();
+        let err = join_errors(&validate(Stage::Progress, &json!([1])).unwrap_err());
 
         // Assert
         assert_eq!(err, "top level: expected object, got array");

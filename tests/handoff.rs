@@ -11,8 +11,9 @@ use tempfile::TempDir;
 
 const ID: &str = "1766100000";
 
-/// A temp git repo with an empty session dir; returns (repo, session dir).
-fn repo() -> (TempDir, PathBuf) {
+/// A temp git repo with an empty session dir, plus a log dir; returns
+/// (repo, logs, session dir).
+fn repo() -> (TempDir, TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let status = Std::new("git")
         .args(["init", "-q"])
@@ -22,12 +23,14 @@ fn repo() -> (TempDir, PathBuf) {
     assert!(status.success());
     let dir = tmp.path().join(".git/hwo").join(ID);
     fs::create_dir_all(&dir).unwrap();
-    (tmp, dir.canonicalize().unwrap())
+    (tmp, TempDir::new().unwrap(), dir.canonicalize().unwrap())
 }
 
-fn hwo(repo: &TempDir, args: &[&str]) -> Command {
+fn hwo(repo: &TempDir, logs: &TempDir, args: &[&str]) -> Command {
     let mut cmd = Command::cargo_bin("hwo").unwrap();
-    cmd.current_dir(repo.path()).args(args);
+    cmd.current_dir(repo.path())
+        .args(args)
+        .env("HWO_LOG_DIR", logs.path());
     cmd
 }
 
@@ -35,17 +38,42 @@ fn stderr_json(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stderr).unwrap()
 }
 
+/// Every row appended to `logs`' one jsonl file, in order.
+fn log_rows(logs: &TempDir) -> Vec<Value> {
+    let file = fs::read_dir(logs.path()).unwrap().next().unwrap().unwrap();
+    fs::read_to_string(file.path())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn fields(row: &Value) -> Vec<String> {
+    let mut fields: Vec<String> = row["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    fields.sort();
+    fields
+}
+
 #[test]
 fn write_stores_the_input_compact_with_order_nulls_and_normalized_verdict() {
     // Arrange
-    let (repo, dir) = repo();
+    let (repo, logs, dir) = repo();
     let body = "{\n  \"zeta\": {\"k\": [1, 2]},\n  \"verdict\": \"PASS WITH NOTES\",\n  \"pr_url\": null,\n  \"notes\": \"n\",\n  \"issues\": []\n}\n";
 
     // Act
-    let output = hwo(&repo, &["handoff", "write", "check", "--session", ID])
-        .write_stdin(body)
-        .output()
-        .unwrap();
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "write", "check", "--session", ID],
+    )
+    .write_stdin(body)
+    .output()
+    .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -63,22 +91,41 @@ fn write_stores_the_input_compact_with_order_nulls_and_normalized_verdict() {
         written,
         r#"{"zeta":{"k":[1,2]},"verdict":"pass_with_notes","pr_url":null,"notes":"n","issues":[]}"#
     );
-    let check = hwo(&repo, &["handoff", "check", "check", "--session", ID])
-        .output()
-        .unwrap();
+    let check = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "check", "--session", ID],
+    )
+    .output()
+    .unwrap();
     assert_eq!(check.status.code(), Some(0));
+
+    // One row for the write, one for the check, both ok with no failing field.
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row["stage"], "handoff");
+        assert_eq!(row["session"], ID);
+        assert_eq!(row["handoff"], "check");
+        assert_eq!(row["ok"], true);
+        assert_eq!(fields(row), Vec::<String>::new());
+    }
 }
 
 #[test]
 fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
     // Arrange
-    let (repo, dir) = repo();
+    let (repo, logs, dir) = repo();
 
     // Act
-    let output = hwo(&repo, &["handoff", "write", "build", "--session", ID])
-        .write_stdin(r#"{"summary": 3, "files_changed": []}"#)
-        .output()
-        .unwrap();
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "write", "build", "--session", ID],
+    )
+    .write_stdin(r#"{"summary": 3, "files_changed": []}"#)
+    .output()
+    .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(2));
@@ -91,12 +138,44 @@ fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
         )
     );
     assert!(!dir.join("03-build.json").exists());
+
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "handoff");
+    assert_eq!(rows[0]["handoff"], "build");
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(fields(&rows[0]), vec!["summary".to_string()]);
+}
+
+#[test]
+fn write_non_json_body_logs_a_failed_row_without_fields() {
+    // Arrange
+    let (repo, logs, dir) = repo();
+
+    // Act
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "write", "build", "--session", ID],
+    )
+    .write_stdin("{\"summary\": ")
+    .output()
+    .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.join("03-build.json").exists());
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["handoff"], "build");
+    assert_eq!(rows[0]["ok"], false);
+    assert!(fields(&rows[0]).is_empty());
 }
 
 #[test]
 fn check_invalid_file_hint_names_the_file_and_every_field() {
     // Arrange
-    let (repo, dir) = repo();
+    let (repo, logs, dir) = repo();
     let path = dir.join("01b-research-guard.json");
     fs::write(
         &path,
@@ -105,9 +184,13 @@ fn check_invalid_file_hint_names_the_file_and_every_field() {
     .unwrap();
 
     // Act
-    let output = hwo(&repo, &["handoff", "check", "guard", "--session", ID])
-        .output()
-        .unwrap();
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "guard", "--session", ID],
+    )
+    .output()
+    .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(2));
@@ -120,17 +203,33 @@ fn check_invalid_file_hint_names_the_file_and_every_field() {
         "{hint}"
     );
     assert!(hint.ends_with(&format!("--session {ID}`")), "{hint}");
+
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["handoff"], "guard");
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(
+        fields(&rows[0]),
+        vec![
+            "issue_risk.outcome_alternative".to_string(),
+            "risk_analysis".to_string(),
+        ]
+    );
 }
 
 #[test]
 fn check_missing_file_hints_to_respawn_author() {
     // Arrange
-    let (repo, _dir) = repo();
+    let (repo, logs, _dir) = repo();
 
     // Act
-    let output = hwo(&repo, &["handoff", "check", "scout", "--session", ID])
-        .output()
-        .unwrap();
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "scout", "--session", ID],
+    )
+    .output()
+    .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(2));
@@ -143,17 +242,27 @@ fn check_missing_file_hints_to_respawn_author() {
             .contains("re-spawn coder-scout"),
         "{err}"
     );
+
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["handoff"], "scout");
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(fields(&rows[0]), Vec::<String>::new());
 }
 
 #[test]
 fn check_unknown_session_exits_two() {
     // Arrange
-    let (repo, _dir) = repo();
+    let (repo, logs, _dir) = repo();
 
     // Act
-    let output = hwo(&repo, &["handoff", "check", "plan", "--session", "42"])
-        .output()
-        .unwrap();
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "plan", "--session", "42"],
+    )
+    .output()
+    .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(2));
@@ -168,10 +277,10 @@ fn check_unknown_session_exits_two() {
 #[test]
 fn schema_prints_one_draft_2020_12_document() {
     // Arrange
-    let (repo, _dir) = repo();
+    let (repo, logs, _dir) = repo();
 
     // Act
-    let output = hwo(&repo, &["handoff", "schema", "progress"])
+    let output = hwo(&repo, &logs, &["handoff", "schema", "progress"])
         .output()
         .unwrap();
 
@@ -195,7 +304,7 @@ fn schema_prints_one_draft_2020_12_document() {
 #[test]
 fn check_infers_session_from_worktree_cwd() {
     // Arrange
-    let (repo, dir) = repo();
+    let (repo, logs, dir) = repo();
     fs::write(dir.join("03-build.json"), r#"{"summary":"s"}"#).unwrap();
     let cwd = repo.path().join(".worktrees").join(ID);
     fs::create_dir_all(&cwd).unwrap();
@@ -205,6 +314,7 @@ fn check_infers_session_from_worktree_cwd() {
         .unwrap()
         .current_dir(&cwd)
         .args(["handoff", "check", "build"])
+        .env("HWO_LOG_DIR", logs.path())
         .output()
         .unwrap();
 
@@ -215,14 +325,54 @@ fn check_infers_session_from_worktree_cwd() {
 #[test]
 fn non_numeric_session_id_exits_two() {
     // Arrange
-    let (repo, _dir) = repo();
+    let (repo, logs, _dir) = repo();
 
     // Act
-    let output = hwo(&repo, &["handoff", "check", "plan", "--session", "../x"])
-        .output()
-        .unwrap();
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "plan", "--session", "../x"],
+    )
+    .output()
+    .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn check_with_an_unusable_log_dir_leaves_output_unchanged() {
+    // Arrange: HWO_LOG_DIR whose parent component is a plain file, so no
+    // directory can ever be created under it.
+    let (repo, logs, dir) = repo();
+    let path = dir.join("01b-research-guard.json");
+    fs::write(
+        &path,
+        r#"{"recommendation":"a","risk_analysis":{},"warnings":[],"issue_risk":{}}"#,
+    )
+    .unwrap();
+    let blocked = logs.path().join("blocked-file");
+    fs::write(&blocked, "x").unwrap();
+    let unusable = blocked.join("hwo");
+
+    // Act
+    let output = Command::cargo_bin("hwo")
+        .unwrap()
+        .current_dir(repo.path())
+        .args(["handoff", "check", "guard", "--session", ID])
+        .env("HWO_LOG_DIR", &unusable)
+        .output()
+        .unwrap();
+
+    // Assert: byte-identical to the same call with a working log dir.
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let hint = stderr_json(&output)["hint"].as_str().unwrap().to_string();
+    assert!(
+        hint.contains(
+            "issue_risk.outcome_alternative: missing; risk_analysis: expected array, got object"
+        ),
+        "{hint}"
+    );
 }
