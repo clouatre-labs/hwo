@@ -1,0 +1,5 @@
+# Standard code owners (clouatre-labs/.github#26).
+# maintainers: code ownership for all paths.
+# security-reviewers: required reviewer gate on CI workflows.
+* @clouatre-labs/maintainers
+.github/workflows/ @clouatre-labs/security-reviewers

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  lint-commits:
+    name: Lint Commits
+    permissions:
+      contents: read
+    uses: clouatre-labs/.github/.github/workflows/lint-commits.yml@14d6111514f6ef6342dcb97569f0a290254f5440 # main
+    with:
+      base-sha: ${{ github.event.pull_request.base.sha }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      label: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+
+  # Reusable secret scan, zizmor, REUSE, markdownlint, and runner-policy audit
+  # from clouatre-labs/.github (non-SARIF variant works on both public and private repos).
+  security-lint:
+    name: Security Result
+    permissions:
+      contents: read
+    uses: clouatre-labs/.github/.github/workflows/security-lint.yml@14d6111514f6ef6342dcb97569f0a290254f5440 # main
+    with:
+      label: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+
+  # Single required aggregate check: add language jobs (build, test, lint) to
+  # `needs` as the codebase grows.
+  ci-result:
+    name: CI Result
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+    timeout-minutes: 2
+    needs: [lint-commits, security-lint]
+    if: always()
+    permissions: {}
+    steps:
+      - name: Verify all jobs passed or were skipped
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          if [[ "$FAILED" == "true" ]]; then
+            echo "::error::One or more CI jobs failed or were cancelled."
+            exit 1
+          fi
+          echo "All CI jobs passed or were skipped."

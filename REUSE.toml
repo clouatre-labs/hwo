@@ -1,0 +1,20 @@
+version = 1
+
+[[annotations]]
+path = [
+  "docs/**",
+  ".github/**",
+  "*.md",
+  "*.toml",
+  "*.json",
+  "*.jsonc",
+  "*.yml",
+  "*.yaml",
+  ".gitignore",
+  ".editorconfig",
+  ".commitlintrc.yml",
+  "LICENSE",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright © 2026 clouatre-labs"
+SPDX-License-Identifier = "Apache-2.0"

@@ -1,0 +1,5 @@
+# actionlint ships a static runner-label database that cannot know our
+# self-hosted label. Private repos run every job on oci-arm only.
+self-hosted-runner:
+  labels:
+    - oci-arm
