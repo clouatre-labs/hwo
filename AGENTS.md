@@ -2,11 +2,11 @@
 
 ## Project overview
 
-hwo is a single Rust binary (edition 2024, crate `hwo`, no lib) used by coding agents (the coder skill) to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. Layout: `src/main.rs` holds clap derive, `Outcome` (JSON output and exit codes); `src/git.rs` the `git`/`gh` wrappers; `src/session.rs` session new/resume/list/clean and the session resolver; `src/handoff.rs` the stage structs, schemas and atomic write; `src/clef.rs` the Clef client and `hwo judge`; `src/log.rs` the decision log; `src/gates/mod.rs` the shared gate plumbing (`Ctx`, holding the repo, session and Clef client and carrying `issue_text`, `handoff`/`require` and `ask`; plus `Report::emit`) with one file per gate (`tier.rs`, `premise.rs`, `plan.rs`, `visual.rs`, `citation.rs`). CLI tests live in `tests/`, one file per command or gate. Design and frozen conventions: `docs/SPEC.md`.
+hwo is a single Rust binary (crate `hwo`, no lib) that coding agents (the coder skill) call to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. `docs/SPEC.md` owns the design and frozen conventions; its §6 maps `src/`. Gate logic lives in `src/gates/`, one file per gate plus shared plumbing in `mod.rs`.
 
 ## Stack & Commands
 
-Rust stable (single crate, no workspace); clap 4 (derive), serde/serde_json, schemars, ureq 3, base64, jiff, gethostname.
+Toolchain: `rust-toolchain.toml`. Dependencies: `Cargo.toml`, with rationale and rejected crates in SPEC §6.
 
 ```sh
 # build:  cargo build --release
@@ -33,7 +33,7 @@ Rust stable (single crate, no workspace); clap 4 (derive), serde/serde_json, sch
 - stdout: exactly one compact JSON object per command; errors: one `{"error", "hint"}` object on stderr, built through `Outcome` in `src/main.rs`.
 - Exit codes: 0 ok, 1 decision or refusal, 2 invalid input (clap usage errors included), 3 environment unavailable.
 - Every `--help` ends with one runnable example.
-- Dependencies: exactly the spec §6 table; update the spec before adding a crate.
+- Dependencies: update the SPEC §6 table before adding a crate.
 
 ## Testing
 
@@ -42,13 +42,13 @@ Rust stable (single crate, no workspace); clap 4 (derive), serde/serde_json, sch
 
 ## Labels and Milestones
 
-- Prefer Conventional Commits labels (`feat`, `fix`, `docs`, `chore`, `refactor`, `ci`, `test`, `perf`) plus domain (`dependencies`, `security`) and meta labels (`good first issue`, `help wanted`, `duplicate`, `invalid`, `question`, `wontfix`).
-- Theme-based milestones with due dates; close a milestone with its last issue and move carry-over to the current quarter.
+- Label each issue and PR with its Conventional Commits type (`feat`, `fix`, `docs`, ...) plus any domain label; `gh label list` shows the set.
+- One milestone per release (`vX.Y.Z`); close it with its last issue.
 
 ## Releases
 
-- Crate `hwo` is published on crates.io and distributed as prebuilt binaries via GitHub Releases and Homebrew (`clouatre-labs/homebrew-tap`, `Formula/hwo.rb`); SLSA provenance is shipped via `actions/attest-build-provenance` in `release.yml`.
-- Release versions live in `Cargo.toml`; bump and merge before tagging `vX.Y.Z`; release tags are immutable. The `release` job runs in the `release` GitHub Environment (required reviewer, `v*` tags only) and publishes via crates.io trusted publishing (OIDC).
+- `.github/workflows/release.yml` owns the pipeline: a `vX.Y.Z` tag publishes to crates.io (trusted publishing from the `release` Environment), GitHub Releases (with SLSA provenance) and Homebrew (`clouatre-labs/homebrew-tap`).
+- Bump `Cargo.toml` in a PR and merge before tagging; the tag must match it, and release tags are immutable.
 
 ## Do not
 
