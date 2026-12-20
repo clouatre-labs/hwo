@@ -2,11 +2,11 @@
 
 ## Project overview
 
-hwo is a single Rust binary (edition 2024, crate `hwo`, no lib) used by coding agents (the coder skill) to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. Layout: `src/main.rs` holds clap derive, `Outcome` (JSON output and exit codes); `src/git.rs` the `git`/`gh` wrappers; `src/session.rs` session new/resume/list/clean and the session resolver; `src/handoff.rs` the stage structs, schemas and atomic write; `src/clef.rs` the Clef client and `hwo judge`; `src/log.rs` the decision log; `src/gates/mod.rs` the shared gate plumbing (`ask`, `Report::emit`) with one file per gate (`tier.rs`, `premise.rs`, `plan.rs`, `visual.rs`, `citation.rs`). CLI tests live in `tests/`, one file per command or gate. Design and frozen conventions: `docs/SPEC.md`.
+hwo is a single Rust binary (edition 2024, crate `hwo`, no lib) used by coding agents (the coder skill) to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. Layout: `src/main.rs` holds clap derive, `Outcome` (JSON output and exit codes); `src/git.rs` the `git`/`gh` wrappers; `src/session.rs` session new/resume/list/clean and the session resolver; `src/handoff.rs` the stage structs, schemas and atomic write; `src/clef.rs` the Clef client and `hwo judge`; `src/log.rs` the decision log; `src/gates/mod.rs` the shared gate plumbing (`Ctx`, holding the repo, session and Clef client and carrying `issue_text`, `handoff`/`require` and `ask`; plus `Report::emit`) with one file per gate (`tier.rs`, `premise.rs`, `plan.rs`, `visual.rs`, `citation.rs`). CLI tests live in `tests/`, one file per command or gate. Design and frozen conventions: `docs/SPEC.md`.
 
 ## Stack & Commands
 
-Rust stable (single crate, no workspace); clap 4 (derive), serde/serde_json, schemars, ureq 3, anyhow, base64, jiff, gethostname.
+Rust stable (single crate, no workspace); clap 4 (derive), serde/serde_json, schemars, ureq 3, base64, jiff, gethostname.
 
 ```sh
 # build:  cargo build --release
