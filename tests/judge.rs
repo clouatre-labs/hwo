@@ -82,6 +82,87 @@ fn too_many_images_exit_two_before_any_request() {
     assert!(err["error"].as_str().unwrap().contains("at most 4 images"));
 }
 
+/// Array-form questions are converted to a map and reported in `normalized`
+/// (the log row carries it when credentials are missing).
+#[test]
+fn array_questions_are_normalized_to_a_map() {
+    // Arrange
+    let logs = tempfile::tempdir().unwrap();
+    let body =
+        r#"{"state":{},"questions":[{"name":"pick","type":"noul","instructions":"Heads?"}]}"#;
+
+    // Act
+    let output = judge_offline()
+        .env("HWO_LOG_DIR", logs.path())
+        .write_stdin(body)
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    let rows = log_rows(logs.path());
+    assert_eq!(rows.len(), 1);
+    let normalized = rows[0]["normalized"].as_array().unwrap();
+    assert!(
+        normalized.iter().any(|m| m
+            .as_str()
+            .unwrap()
+            .contains("array questions normalized to map keyed by pick")),
+        "{normalized:?}"
+    );
+}
+
+/// An array entry lacking a string `id` or `name` exits 2 naming the index.
+#[test]
+fn array_entry_without_id_or_name_exits_two_naming_the_index() {
+    // Arrange
+    let body = r#"{"state":{},"questions":[{"name":"ok","type":"noul","instructions":"?"},{"type":"noul","instructions":"?"}]}"#;
+
+    // Act
+    let output = judge_offline().write_stdin(body).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err = json_line(&output.stderr);
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("array question at index 1"),
+        "{err}"
+    );
+}
+
+/// Two invalid specs produce one exit 2 naming both questions with their fixes.
+#[test]
+fn two_invalid_questions_are_aggregated_in_one_error() {
+    // Arrange
+    let body = r#"{"state":{},"questions":{"a":{"type":"choice","instructions":"Which?"},"b":{"type":"noul"}}}"#;
+
+    // Act
+    let output = judge_offline().write_stdin(body).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err = json_line(&output.stderr);
+    let error = err["error"].as_str().unwrap();
+    assert!(error.contains("questions.a"), "{error}");
+    assert!(error.contains("questions.b"), "{error}");
+    let hint = err["hint"].as_str().unwrap();
+    assert!(
+        hint.contains(
+            "questions.a.criteria: choice question requires \"criteria\" as an object of {option: description}"
+        ),
+        "{hint}"
+    );
+    assert!(
+        hint.contains("questions.b.instructions: noul question requires \"instructions\""),
+        "{hint}"
+    );
+    assert!(hint.contains(';'), "{hint}");
+}
+
 /// The rows of the single log file in `dir`.
 fn log_rows(dir: &std::path::Path) -> Vec<Value> {
     let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
