@@ -98,44 +98,17 @@ enum Noun {
     Handoff(handoff::Args),
     /// Clef decision gates (e.g. `hwo gate tier --proposed simple --files 2 --lines 40`)
     #[command(after_help = "Example: hwo gate tier --proposed simple --files 2 --lines 40")]
-    Gate(Stub),
+    Gate(gates::Args),
     /// Raw Clef passthrough (e.g. `hwo judge question.json`)
     Judge(clef::JudgeArgs),
-}
-
-/// Placeholder arguments until the noun is implemented.
-#[derive(clap::Args)]
-struct Stub {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-    args: Vec<String>,
-}
-
-impl Noun {
-    fn name(&self) -> &'static str {
-        match self {
-            Noun::Session(_) => "session",
-            Noun::Handoff(_) => "handoff",
-            Noun::Gate(_) => "gate",
-            Noun::Judge(_) => "judge",
-        }
-    }
-}
-
-/// Outcome of a noun that has no behavior yet.
-fn not_implemented(noun: &str) -> Outcome {
-    Outcome::Fail {
-        code: Code::Invalid,
-        error: format!("`hwo {noun}` is not implemented yet"),
-        hint: "run `hwo --help` for the available commands".to_string(),
-    }
 }
 
 fn main() -> ExitCode {
     let outcome = match Cli::parse().noun {
         Noun::Session(args) => session::run(args),
         Noun::Handoff(args) => handoff::run(args),
+        Noun::Gate(args) => gates::run(args),
         Noun::Judge(args) => clef::judge(&args),
-        noun => not_implemented(noun.name()),
     };
     outcome.emit()
 }
@@ -215,17 +188,6 @@ mod tests {
         assert!(!stderr.contains('\n'));
         let parsed: Value = serde_json::from_str(&stderr).unwrap();
         assert_eq!(parsed["error"], "bad \"field\"\nline two");
-    }
-
-    #[test]
-    fn not_implemented_exits_invalid_with_hint() {
-        // Arrange / Act
-        let outcome = not_implemented("gate");
-
-        // Assert
-        let rendered = outcome.render();
-        assert_eq!(rendered.code, 2);
-        assert!(rendered.stderr.unwrap().contains("hwo gate"));
     }
 
     #[test]

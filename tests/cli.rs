@@ -36,21 +36,3 @@ fn unknown_subcommand_exits_two_with_suggestion() {
         "{stderr}"
     );
 }
-
-#[test]
-fn stub_prints_one_json_line_on_stderr_and_exits_two() {
-    // Arrange / Act
-    let output = hwo()
-        .args(["gate", "tier", "--files", "2"])
-        .output()
-        .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(stderr.lines().count(), 1);
-    let body: serde_json::Value = serde_json::from_str(&stderr).unwrap();
-    assert!(body["error"].is_string());
-    assert!(body["hint"].is_string());
-}

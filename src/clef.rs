@@ -15,7 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
-use crate::{Code, Outcome};
+use crate::{Code, Outcome, log};
 
 /// Model selectors accepted by Cloudflare; `model` is always sent in the body.
 pub const MODELS: [&str; 3] = ["clef", "clef-2", "clef-flash"];
@@ -86,11 +86,6 @@ fn run(args: &JudgeArgs) -> Result<Outcome, Outcome> {
     })?;
     let (mut request, normalized) = normalize_body(body)?;
     let images = load_images(&args.images, model)?;
-    let Some(creds) = credentials() else {
-        return Ok(fallback(
-            "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set",
-        ));
-    };
     request.insert("model".into(), json!(model));
     if !images.is_empty() {
         request.insert("images".into(), json!(images));
@@ -99,15 +94,25 @@ fn run(args: &JudgeArgs) -> Result<Outcome, Outcome> {
         .timeout
         .unwrap_or(if images.is_empty() { 30 } else { 60 });
     let body = Value::Object(request);
-    Ok(
-        match call(&creds, model, &body, Duration::from_secs(timeout)) {
-            Ok(mut result) => {
-                result["normalized"] = json!(normalized);
-                Outcome::Report(Code::Ok, result)
-            }
-            Err(error) => fallback(&error),
-        },
-    )
+    let result = credentials()
+        .ok_or_else(|| {
+            "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set".to_string()
+        })
+        .and_then(|creds| call(&creds, model, &body, Duration::from_secs(timeout)));
+    // Best effort: a log failure never changes the judge outcome.
+    let _ = log::append(json!({
+        "stage": "judge",
+        "model": model,
+        "normalized": normalized,
+        "fallback": result.is_err(),
+    }));
+    Ok(match result {
+        Ok(mut result) => {
+            result["normalized"] = json!(normalized);
+            Outcome::Report(Code::Ok, result)
+        }
+        Err(error) => fallback(&error),
+    })
 }
 
 fn read_input(path: Option<&Path>) -> Result<String, String> {
@@ -121,7 +126,7 @@ fn read_input(path: Option<&Path>) -> Result<String, String> {
 }
 
 /// `--model` > `HWO_MODEL` > clef-2.
-fn resolve_model(flag: Option<&str>, env: Option<String>) -> Result<&'static str, Outcome> {
+pub fn resolve_model(flag: Option<&str>, env: Option<String>) -> Result<&'static str, Outcome> {
     let Some(name) = flag.map(str::to_string).or(env.filter(|v| !v.is_empty())) else {
         return Ok(DEFAULT_MODEL);
     };
