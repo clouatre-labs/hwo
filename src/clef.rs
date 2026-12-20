@@ -577,19 +577,10 @@ fn retry_delay(retry_after: Option<Duration>, attempt: u32) -> Option<Duration> 
     (attempt < RETRIES).then(|| retry_after.unwrap_or(BACKOFF * (attempt + 1)))
 }
 
-/// `Retry-After` as seconds or an HTTP-date relative to `now`, capped at 10 s.
-fn retry_after(value: &str, now: jiff::Timestamp) -> Option<Duration> {
-    static HTTP_DATE: jiff::fmt::rfc2822::DateTimeParser =
-        jiff::fmt::rfc2822::DateTimeParser::new();
-    let value = value.trim();
-    let wait = match value.parse::<u64>() {
-        Ok(secs) => Duration::from_secs(secs),
-        Err(_) => {
-            let at = HTTP_DATE.parse_timestamp(value).ok()?;
-            Duration::try_from(at.duration_since(now)).unwrap_or_default()
-        }
-    };
-    Some(wait.min(RETRY_AFTER_MAX))
+/// `Retry-After` in seconds, as Cloudflare sends it, capped at 10 s.
+fn retry_after(value: &str) -> Option<Duration> {
+    let secs = value.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs).min(RETRY_AFTER_MAX))
 }
 
 /// A 429 whose `errors[].code` says the daily allocation is exhausted.
@@ -669,7 +660,7 @@ impl Clef {
                     let status = response.status().as_u16();
                     let wait = (response.headers().get("retry-after"))
                         .and_then(|v| v.to_str().ok())
-                        .and_then(|v| retry_after(v, jiff::Timestamp::now()));
+                        .and_then(retry_after);
                     let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
                     let result = unwrap_envelope(status, &payload, self.model);
                     if status != 429 || quota_exhausted(&payload) {
@@ -882,22 +873,17 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_reads_seconds_and_http_dates_capped_at_ten_seconds() {
-        // Arrange
-        let now: jiff::Timestamp = "2026-12-19T12:00:00Z".parse().unwrap();
+    fn retry_after_reads_seconds_capped_at_ten_seconds() {
+        // Arrange / Act / Assert
+        assert_eq!(retry_after(" 3 "), Some(Duration::from_secs(3)));
+        assert_eq!(retry_after("120"), Some(RETRY_AFTER_MAX));
+    }
 
-        // Act / Assert
-        assert_eq!(retry_after("3", now), Some(Duration::from_secs(3)));
-        assert_eq!(retry_after("120", now), Some(RETRY_AFTER_MAX));
-        assert_eq!(
-            retry_after("Sat, 19 Dec 2026 12:00:04 GMT", now),
-            Some(Duration::from_secs(4))
-        );
-        assert_eq!(
-            retry_after("Sat, 19 Dec 2026 11:00:00 GMT", now),
-            Some(Duration::ZERO)
-        );
-        assert_eq!(retry_after("soon", now), None);
+    #[test]
+    fn retry_after_ignores_http_dates_and_garbage() {
+        // Arrange / Act / Assert
+        assert_eq!(retry_after("Sat, 19 Dec 2026 12:00:04 GMT"), None);
+        assert_eq!(retry_after("soon"), None);
     }
 
     #[test]
