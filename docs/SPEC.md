@@ -99,7 +99,9 @@ Each gate reads the session's handoffs, builds one Clef request from a fixed tem
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1); fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-<name>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; a missing screenshot exits 2; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
-| `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
+| `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass`/`pass_with_notes` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
+
+`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). One request sends each anchor's lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul. A mechanical FAIL softens when `verifiable` noul > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, gate_decision, fallback, disagreements}`.
 
 Every gate takes `--model` (> `HWO_MODEL` > `clef-2`); an unknown model exits 2 with a hint before any gate work, the only model problem that is not a fallback.
 
@@ -178,5 +180,4 @@ Validation of the cut-over: rerun the pi-log failure count above on sessions aft
 
 ## 8. Open items
 
-- Exact citation gate input (`--claims` file shape) from `x-gate-rules.citation_gate` and `agents-shared/coder-check.md`.
 - Resolved 2026-12-19: clef-2 resolves "image N" references by `images[]` order. Probe: two solid 64x64 PNGs (red, blue), one choice question per image with a `none` option, sent through `hwo judge --image` in both orders; each answer matched its position with p >= 0.996.
