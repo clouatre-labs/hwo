@@ -16,7 +16,7 @@ use crate::Outcome;
 use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
-pub const WORDING_VERSION: u32 = 1;
+pub const WORDING_VERSION: u32 = 2;
 /// `x-gate-rules.stop_threshold`.
 const STOP_THRESHOLD: f64 = 0.3;
 /// `x-gate-rules.disagreement_threshold`.
@@ -39,11 +39,11 @@ pub enum Verdict {
     Blocked,
 }
 
-/// The judge's answers: `premise_consistent` noul and `verdict` choice.
+/// The judge's answers: `premise_consistent` noul and `direction` choice.
 #[derive(Debug, PartialEq)]
 pub struct Answer {
     consistent: f64,
-    choice: String,
+    direction: String,
 }
 
 impl Answer {
@@ -52,12 +52,12 @@ impl Answer {
         let consistent = answers["premise_consistent"]["noul"]
             .as_f64()
             .filter(|n| (0.0..=1.0).contains(n))?;
-        let choice = answers["verdict"]["choice"].as_str()?;
+        let direction = answers["direction"]["choice"].as_str()?;
         ["proceed", "proceed_with_deviation"]
-            .contains(&choice)
+            .contains(&direction)
             .then(|| Answer {
                 consistent,
-                choice: choice.to_string(),
+                direction: direction.to_string(),
             })
     }
 }
@@ -94,7 +94,7 @@ pub fn questions(scout: &Value, guard: Option<&Value>, issue_ask: &str) -> Value
         },
         "questions": {
             "premise_consistent": { "type": "noul", "instructions": QUESTION },
-            "verdict": {
+            "direction": {
                 "type": "choice",
                 "instructions": DIRECTION,
                 "criteria": { "proceed": PROCEED, "proceed_with_deviation": DEVIATE },
@@ -141,13 +141,13 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let (answer, answers, error) = ctx.judged(
         &questions(&scout, guard.as_ref(), &text),
         Answer::parse,
-        "a valid `premise_consistent` noul and `verdict` choice",
+        "a valid `premise_consistent` noul and `direction` choice",
     );
     let (verdict, decision, disagreement) = match &answer {
         Some(answer) => decide(
             proposed,
             answer.consistent,
-            answer.choice == "proceed_with_deviation",
+            answer.direction == "proceed_with_deviation",
         ),
         None => {
             let (verdict, decision) = fallback(proposed);
@@ -157,7 +157,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let row = json!({
         "issue": issue_field(&issues),
         "verdict": verdict,
-        "proposed_verdict": answer.as_ref().map(|a| a.choice.clone()),
+        "direction": answer.as_ref().map(|a| a.direction.clone()),
         "consistent": answer.as_ref().map(|a| a.consistent),
         "gate_decision": decision,
         "wording_version": WORDING_VERSION,
@@ -275,17 +275,17 @@ mod tests {
     fn parse_requires_both_arms() {
         // Arrange
         let good = json!({"premise_consistent": {"noul": 0.2},
-            "verdict": {"choice": "proceed_with_deviation", "confidence": 0.7}});
-        let no_noul = json!({"verdict": {"choice": "proceed"}});
+            "direction": {"choice": "proceed_with_deviation", "confidence": 0.7}});
+        let no_noul = json!({"direction": {"choice": "proceed"}});
         let bad_choice =
-            json!({"premise_consistent": {"noul": 0.2}, "verdict": {"choice": "stop"}});
+            json!({"premise_consistent": {"noul": 0.2}, "direction": {"choice": "stop"}});
 
         // Act
         let parsed = Answer::parse(&good).unwrap();
 
         // Assert
         assert_eq!(parsed.consistent, 0.2);
-        assert_eq!(parsed.choice, "proceed_with_deviation");
+        assert_eq!(parsed.direction, "proceed_with_deviation");
         assert_eq!(Answer::parse(&no_noul), None);
         assert_eq!(Answer::parse(&bad_choice), None);
     }
@@ -309,6 +309,6 @@ mod tests {
         assert_eq!(without["state"]["issue_risk"], "none found");
         let q = &with_guard["questions"];
         assert_eq!(q["premise_consistent"]["instructions"], QUESTION);
-        assert_eq!(q["verdict"]["criteria"].as_object().unwrap().len(), 2);
+        assert_eq!(q["direction"]["criteria"].as_object().unwrap().len(), 2);
     }
 }

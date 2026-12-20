@@ -223,7 +223,7 @@ fn premise_fallback_lets_a_falsified_scout_stop() {
         ("gate_decision", json!("stop")),
         ("fallback", json!(true)),
         ("verdict", json!("falsified")),
-        ("proposed_verdict", Value::Null),
+        ("direction", Value::Null),
         ("consistent", Value::Null),
         ("issue", json!(7)),
     ] {
