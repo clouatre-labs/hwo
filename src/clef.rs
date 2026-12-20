@@ -236,8 +236,8 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
         }
         _ => {
             return Err(invalid(
-                "\"questions\" is missing or not an object",
-                MAP_HINT,
+                "\"questions\" is neither an object nor an array",
+                r#"send questions as an object {name: {type, instructions, criteria?}} or as an array [{id or name, type, instructions, criteria?}]"#,
             ));
         }
     };
@@ -247,20 +247,21 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
     Ok((body, normalized))
 }
 
-/// Convert array-form questions to a map keyed by the string `id` or `name`
-/// field of each entry; first occurrence wins on a key collision.
+/// Convert array-form questions to a map keyed by the first string-valued
+/// `id` or `name` field of each entry; duplicate keys are rejected.
 fn array_questions_to_map(
     entries: Vec<Value>,
 ) -> Result<(Map<String, Value>, Vec<String>), Outcome> {
     let mut out = Map::new();
+    let mut first: Vec<(String, usize)> = Vec::new();
     let mut normalized = Vec::new();
     for (i, mut entry) in entries.into_iter().enumerate() {
         let key = entry
             .as_object()
             .and_then(|o| {
                 o.get("id")
-                    .or_else(|| o.get("name"))
                     .filter(|v| v.is_string())
+                    .or_else(|| o.get("name").filter(|v| v.is_string()))
                     .and_then(Value::as_str)
             })
             .map(str::to_string)
@@ -272,12 +273,13 @@ fn array_questions_to_map(
                     ),
                 )
             })?;
-        if out.contains_key(&key) {
-            normalized.push(format!(
-                "array questions normalized to map keyed by {key} (later duplicate at index {i} dropped)"
+        if let Some(&(_, j)) = first.iter().find(|(k, _)| *k == key) {
+            return Err(invalid(
+                format!("array questions have duplicate key \"{key}\" at index {j} and {i}"),
+                "remove the duplicate or rename one of the questions",
             ));
-            continue;
         }
+        first.push((key.clone(), i));
         if let Some(spec) = entry.as_object_mut() {
             spec.remove("id");
             spec.remove("name");
@@ -803,10 +805,7 @@ mod tests {
                 json!({"state": {}, "questions": {"q": {"type": "choice", "instructions": "x", "choices": {}}}}),
                 r#"use "criteria", not "choices""#,
             ),
-            (
-                json!({"state": {}, "questions": "{}"}),
-                "expected a map of named question specs",
-            ),
+            (json!({"state": {}, "questions": "{}"}), "or as an array"),
             (
                 json!({"state": {}, "questions": {"q": {"instructions": "x"}}}),
                 r#"missing "type""#,

@@ -209,6 +209,101 @@ fn array_entry_without_id_or_name_exits_two_naming_the_index() {
     );
 }
 
+/// Duplicate array keys exit 2 naming the key and both indices, before any request.
+#[test]
+fn duplicate_array_keys_exit_two_naming_key_and_both_indices() {
+    // Arrange
+    let body = r#"{"state":{},"questions":[{"name":"pick","type":"noul","instructions":"?"},{"name":"other","type":"noul","instructions":"?"},{"id":"pick","type":"noul","instructions":"?"}]}"#;
+
+    // Act
+    let output = judge_offline().write_stdin(body).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err = json_line(&output.stderr);
+    let error = err["error"].as_str().unwrap();
+    assert!(error.contains("pick"), "{err}");
+    assert!(error.contains("index 0 and 2"), "{err}");
+    assert_eq!(
+        err["hint"].as_str().unwrap(),
+        "remove the duplicate or rename one of the questions"
+    );
+}
+
+/// A non-string `id` falls through to a valid string `name`; the question
+/// passes the guards and reaches the provider (fallback exit 3 proves the
+/// request was sent with credentials removed).
+#[test]
+fn non_string_id_falls_back_to_string_name() {
+    // Arrange
+    let logs = tempfile::tempdir().unwrap();
+    let body = r#"{"state":{},"questions":[{"id":7,"name":"q","type":"noul","instructions":"?"}]}"#;
+
+    // Act
+    let output = judge_offline()
+        .env("HWO_LOG_DIR", logs.path())
+        .write_stdin(body)
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    let rows = log_rows(logs.path());
+    assert_eq!(rows.len(), 1);
+    let normalized = rows[0]["normalized"].as_array().unwrap();
+    assert!(
+        normalized.iter().any(|m| m
+            .as_str()
+            .unwrap()
+            .contains("array questions normalized to map keyed by q")),
+        "{normalized:?}"
+    );
+}
+
+/// `questions` that is neither object nor array exits 2 with an array-aware hint.
+#[test]
+fn wrong_type_questions_exit_two_with_array_aware_hint() {
+    // Arrange
+    let body = r#"{"state":{},"questions":"nope"}"#;
+
+    // Act
+    let output = judge_offline().write_stdin(body).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err = json_line(&output.stderr);
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("neither an object nor an array"),
+        "{err}"
+    );
+    let hint = err["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("an object") && hint.contains("an array"),
+        "{err}"
+    );
+}
+
+/// `judge --help` shows the choice example with its criteria mapping.
+#[test]
+fn judge_help_contains_choice_criteria_example() {
+    // Arrange / Act
+    let output = Command::cargo_bin("hwo")
+        .unwrap()
+        .args(["judge", "--help"])
+        .output()
+        .unwrap();
+
+    // Assert
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("criteria"), "{help}");
+    assert!(help.contains("choice"), "{help}");
+}
+
 /// Two invalid specs produce one exit 2 naming both questions with their fixes.
 #[test]
 fn two_invalid_questions_are_aggregated_in_one_error() {
