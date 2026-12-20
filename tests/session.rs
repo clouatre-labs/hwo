@@ -191,6 +191,43 @@ fn failed_issue_snapshot_exits_three_without_a_worktree() {
 }
 
 #[test]
+fn new_with_task_and_issue_stores_both() {
+    // Arrange
+    let fx = Fixture::new();
+
+    // Act
+    let report = stdout_json(&fx.hwo(&["new", "--issue", "7", "--task", "Fix the redirect\n"]));
+
+    // Assert
+    let dir = fx.hwo_dir().join(id(&report));
+    assert_eq!(report["issues"], json!([7]));
+    assert!(dir.join("issue-7.json").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("task.md")).unwrap(),
+        "Fix the redirect\n"
+    );
+}
+
+#[test]
+fn blank_task_exits_two_before_git_runs() {
+    // Arrange
+    let fx = Fixture::new();
+
+    // Act
+    let out = fx.hwo(&["new", "--task", " \n"]);
+
+    // Assert
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr_json(&out)["error"]
+            .as_str()
+            .unwrap()
+            .contains("blank")
+    );
+    assert!(!fx.repo.join(".worktrees").exists());
+}
+
+#[test]
 fn resume_reattaches_surviving_branch_without_reset() {
     // Arrange
     let fx = Fixture::new();

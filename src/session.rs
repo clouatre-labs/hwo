@@ -27,7 +27,9 @@ pub struct Args {
 #[derive(Subcommand)]
 enum Verb {
     /// Create a worktree, branch and session dir from origin/<base>
-    #[command(after_help = "Example: hwo session new --base main --issue 3")]
+    #[command(
+        after_help = "Example: hwo session new --base main --task 'Add a --json flag to list'"
+    )]
     New {
         /// Branch to start from (fetched from origin)
         #[arg(long, default_value = "main", value_parser = branch_name)]
@@ -35,6 +37,9 @@ enum Verb {
         /// Issue to snapshot into issue-<N>.json (repeatable)
         #[arg(long = "issue")]
         issues: Vec<u64>,
+        /// Task text, stored as task.md and sent by the gates (for work without an issue)
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Reattach a session's worktree and branch as-is, never resetting
     #[command(after_help = "Example: hwo session resume --session 1766170000")]
@@ -71,7 +76,7 @@ enum Verb {
 /// Runs one `hwo session` verb.
 pub fn run(args: Args) -> Outcome {
     let result = match args.verb {
-        Verb::New { base, issues } => new(&base, &issues),
+        Verb::New { base, issues, task } => new(&base, &issues, task.as_deref()),
         Verb::Resume { id, session } => resume(id.or(session)),
         Verb::List => list(),
         Verb::Clean {
@@ -196,6 +201,11 @@ impl Session {
             .collect()
     }
 
+    /// The `task.md` text, when the session was started with `--task`.
+    pub fn task(&self) -> Option<String> {
+        fs::read_to_string(self.dir.join("task.md")).ok()
+    }
+
     /// The worktree exists and git can read it (its admin dir is intact).
     fn attached(&self) -> bool {
         self.worktree.join(".git").exists()
@@ -275,7 +285,14 @@ fn phase(progress: &Value) -> Value {
 /// Ids tried per `new` before giving up, so a persistent failure cannot loop.
 const MAX_IDS: u64 = 32;
 
-fn new(base: &str, issues: &[u64]) -> Result<Value, Outcome> {
+fn new(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome> {
+    if task.is_some_and(|t| t.trim().is_empty()) {
+        return Err(fail(
+            Code::Invalid,
+            "--task is blank".into(),
+            "pass the task text, e.g. `--task 'Fix the login redirect'`".into(),
+        ));
+    }
     let repo = Repo::discover()?;
     git(&repo.root, &["worktree", "prune"])?;
     fetch(&repo, base)?;
@@ -297,6 +314,10 @@ fn new(base: &str, issues: &[u64]) -> Result<Value, Outcome> {
     for (n, body) in snapshots {
         let path = session.dir.join(format!("issue-{n}.json"));
         fs::write(&path, body).map_err(|e| io_fail(&path, &e))?;
+    }
+    if let Some(task) = task {
+        let path = session.dir.join("task.md");
+        fs::write(&path, task).map_err(|e| io_fail(&path, &e))?;
     }
     session.report(&repo, issues)
 }

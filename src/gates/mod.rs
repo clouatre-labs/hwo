@@ -100,9 +100,10 @@ impl Ctx {
         }
     }
 
-    /// `#N title` and body of each snapshot; a missing or invalid snapshot exits 2.
-    fn issue_texts(&self, issues: &[u64]) -> Result<Vec<String>, Outcome> {
-        issues
+    /// Label and text of each snapshot (`N`, `#N title` and body), then of the
+    /// session's task (`task`) when present; a missing or invalid snapshot exits 2.
+    fn issue_texts(&self, issues: &[u64]) -> Result<Vec<(String, String)>, Outcome> {
+        let mut texts = issues
             .iter()
             .map(|n| {
                 let path = self.session.dir.join(format!("issue-{n}.json"));
@@ -118,14 +119,26 @@ impl Ctx {
                 let text = fs::read_to_string(&path).map_err(|_| fail("missing"))?;
                 let snap: Value = serde_json::from_str(&text).map_err(|_| fail("invalid"))?;
                 let field = |key: &str| snap[key].as_str().unwrap_or("").to_string();
-                Ok(format!("#{n} {}\n\n{}", field("title"), field("body")))
+                Ok((
+                    n.to_string(),
+                    format!("#{n} {}\n\n{}", field("title"), field("body")),
+                ))
             })
-            .collect()
+            .collect::<Result<Vec<_>, Outcome>>()?;
+        if let Some(task) = self.session.task() {
+            texts.push(("task".to_string(), format!("task\n\n{task}")));
+        }
+        Ok(texts)
     }
 
-    /// The snapshots' texts joined, as one issue text.
+    /// The snapshots' and task's texts joined, as one issue text.
     fn issue_text(&self, issues: &[u64]) -> Result<String, Outcome> {
-        Ok(self.issue_texts(issues)?.join("\n\n---\n\n"))
+        let texts: Vec<String> = self
+            .issue_texts(issues)?
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
+        Ok(texts.join("\n\n---\n\n"))
     }
 
     /// The `stage` handoff validated as `hwo handoff check`; `None` when absent.

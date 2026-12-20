@@ -104,3 +104,21 @@ fn undeclared_facts_warn_without_changing_the_decision() {
     assert_eq!(report["undeclared_facts_warning"], true);
     assert_eq!(rows[0]["trigger_hits"], json!(["api key"]));
 }
+
+#[test]
+fn a_fact_verbatim_in_the_task_passes() {
+    // Arrange
+    let fact = json!({"kind": "model", "value": "sonnet", "source": "issue"});
+    let (repo, logs) = repo(json!([fact]));
+    let dir = repo.path().join(".git/hwo").join(ID);
+    fs::write(dir.join("task.md"), "Switch the default model to sonnet.").unwrap();
+
+    // Act
+    let (code, report, _) = gate(&repo, &logs);
+
+    // Assert
+    assert_eq!(code, Some(0));
+    assert_eq!(report["proposal"], "complete");
+    assert_eq!(report["decision"], "proceed");
+    assert_eq!(report["offending_facts"], json!([]));
+}
