@@ -97,7 +97,7 @@ Each gate reads the session's handoffs, builds one Clef request from a fixed tem
 |---|---|---|
 | `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); streak skip computed from the log |
 | `hwo gate premise` | scout (+ guard) | `proceed`/`soften` (0), `stop` (1) |
-| `hwo gate plan` | plan + issue snapshot | `proceed` (0), `rework` (1); undeclared-facts advisory in output |
+| `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-*.png` | `pass` (0), `defect` (1) with the flagged pages; one request per image |
 | `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
 
