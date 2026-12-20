@@ -41,9 +41,7 @@ enum Gate {
     #[command(after_help = "Example: hwo gate plan --issue 10")]
     Plan(plan::Args),
     /// Check each plan.visual[] screenshot for layout defects, one Clef call per image
-    #[command(
-        after_help = "Example: hwo gate visual  (reads 02-plan.json visual[] and shot-<name>.png)"
-    )]
+    #[command(after_help = "Example: hwo gate visual --session 1766100000")]
     Visual(visual::Args),
     /// Confirm or soften CHECK's mechanical citation verdict with one Clef call
     #[command(after_help = "Example: hwo gate citation --claims claims.json")]
