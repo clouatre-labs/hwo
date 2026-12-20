@@ -96,7 +96,6 @@ mod types {
     use schemars::JsonSchema;
     use serde_json::{Map, Value};
 
-    /// Status of one phase.
     #[derive(Default, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum PhaseStatus {
@@ -107,7 +106,6 @@ mod types {
         Skipped,
     }
 
-    /// Status per phase; an absent phase is pending.
     #[derive(Default, JsonSchema)]
     #[serde(default, deny_unknown_fields, rename_all = "SCREAMING_SNAKE_CASE")]
     pub struct Phases {
@@ -130,7 +128,7 @@ mod types {
     pub struct Progress {
         /// Session id.
         session_id: String,
-        /// Status of each pipeline phase.
+        /// Status of each pipeline phase; absent means pending.
         phases: Phases,
         /// Exact next action for a successor.
         next_step: String,
@@ -140,7 +138,6 @@ mod types {
         relay_ready: bool,
     }
 
-    /// Whether the issue's need holds.
     #[derive(JsonSchema)]
     #[serde(rename_all = "lowercase")]
     pub enum NeedVerdict {
@@ -149,7 +146,6 @@ mod types {
         Falsified,
     }
 
-    /// Whether the repo is ready for the change.
     #[derive(JsonSchema)]
     #[serde(rename_all = "lowercase")]
     pub enum NowVerdict {
@@ -157,7 +153,6 @@ mod types {
         Blocked,
     }
 
-    /// Premise check on the issue's need.
     #[derive(JsonSchema)]
     pub struct Need {
         /// Verdict on the need.
@@ -170,7 +165,6 @@ mod types {
         consumer: String,
     }
 
-    /// Premise check on the repo's current state.
     #[derive(JsonSchema)]
     pub struct Now {
         /// Verdict on readiness.
@@ -179,7 +173,6 @@ mod types {
         preconditions: Vec<String>,
     }
 
-    /// Need and now verdicts read by the premise gate.
     #[derive(JsonSchema)]
     pub struct Premise {
         /// Is the need real.
@@ -201,7 +194,6 @@ mod types {
         premise: Premise,
     }
 
-    /// Risk the issue itself carries.
     #[derive(JsonSchema)]
     pub struct IssueRisk {
         /// Better mechanism or outcome the issue forecloses, or none found.
@@ -221,7 +213,6 @@ mod types {
         issue_risk: IssueRisk,
     }
 
-    /// Pipeline tier.
     #[derive(JsonSchema)]
     #[serde(rename_all = "lowercase")]
     pub enum Complexity {
@@ -230,7 +221,6 @@ mod types {
         Complex,
     }
 
-    /// Size limit for the change.
     #[derive(JsonSchema)]
     pub struct LineBudget {
         /// Maximum changed lines, tests included.
@@ -281,7 +271,6 @@ mod types {
         summary: String,
     }
 
-    /// Validation verdict; PASS, PASS WITH NOTES and FAIL are stored lowercase.
     #[derive(JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum CheckVerdict {
@@ -293,7 +282,7 @@ mod types {
     /// 04-validation.json, written by coder-check.
     #[derive(JsonSchema)]
     pub struct Validation {
-        /// Overall verdict.
+        /// Overall verdict; PASS, PASS WITH NOTES and FAIL are stored lowercase.
         verdict: CheckVerdict,
         /// Summary of the validation.
         notes: String,
@@ -330,6 +319,7 @@ pub fn schema(stage: Stage) -> Value {
         Stage::Plan => schema_for!(types::Plan),
     }
     .to_value();
+    strip(&mut schema);
     if stage == Stage::Plan {
         // The simple tier writes the first four fields; medium and complex require the rest.
         schema["required"] = json!(["session_id", "worktree", "branch", "overview"]);
@@ -340,6 +330,15 @@ pub fn schema(stage: Stage) -> Value {
         schema["then"] = json!({ "required": PLAN_FULL_KEYS });
     }
     schema
+}
+
+/// Drops keys the validator ignores (`title`, `format`, `items: true`,
+/// `additionalProperties: true`), so delegates read fewer tokens.
+fn strip(schema: &mut Value) {
+    if let Some(map) = schema.as_object_mut() {
+        map.retain(|k, v| !(k == "title" || k == "format" || *v == true));
+        map.values_mut().for_each(strip);
+    }
 }
 
 /// Validate a handoff body; returns it with a check verdict normalized, or
@@ -388,10 +387,8 @@ fn check_value(root: &Value, schema: &Value, value: &Value, path: &str, errors: 
         && !allowed.contains(value)
     {
         let allowed: Vec<String> = allowed.iter().map(Value::to_string).collect();
-        errors.push(format!(
-            "{at}: expected one of {}, got {value}",
-            allowed.join(", ")
-        ));
+        let allowed = allowed.join(", ");
+        errors.push(format!("{at}: expected one of {allowed}, got {value}"));
     }
     if let (Some(min), Some(n)) = (schema["minimum"].as_f64(), value.as_f64())
         && n < min
@@ -486,7 +483,7 @@ fn type_of(value: &Value) -> &'static str {
 fn session_dir(id: Option<u64>) -> Result<(u64, PathBuf), Outcome> {
     let (_, session) = session::resolve(id)?;
     fs::create_dir_all(&session.dir).map_err(|e| {
-        fail(
+        Outcome::fail(
             Code::Unavailable,
             format!("cannot create {}: {e}", session.dir.display()),
             "check permissions on the git common dir",
@@ -495,17 +492,9 @@ fn session_dir(id: Option<u64>) -> Result<(u64, PathBuf), Outcome> {
     Ok((session.id, session.dir))
 }
 
-fn fail(code: Code, error: impl Into<String>, hint: impl Into<String>) -> Outcome {
-    Outcome::Fail {
-        code,
-        error: error.into(),
-        hint: hint.into(),
-    }
-}
-
 /// `invalid` naming every failure and the exact rerun command.
 fn invalid(stage: Stage, verb: &str, id: u64, reason: &str) -> Outcome {
-    fail(
+    Outcome::fail(
         Code::Invalid,
         "invalid",
         format!(
@@ -586,7 +575,7 @@ fn write(stage: Stage, session: Option<u64>) -> Outcome {
     let verdict = valid.get("verdict").filter(|_| stage == Stage::Check);
     let path = dir.join(stage.file());
     if let Err(e) = write_atomic(&path, &compact(&input, verdict)) {
-        return fail(
+        return Outcome::fail(
             Code::Unavailable,
             format!("cannot write {}: {e}", path.display()),
             "check permissions and free space in the session dir",
@@ -601,35 +590,45 @@ fn check(stage: Stage, session: Option<u64>) -> Outcome {
         Err(outcome) => return outcome,
     };
     let path = dir.join(stage.file());
+    match read(stage, &dir, id) {
+        Ok(Some(_)) => report(&path, stage),
+        Ok(None) => missing(&path, stage),
+        Err(outcome) => outcome,
+    }
+}
+
+/// The `stage` handoff in session `id`'s `dir`, as `hwo handoff check` validates it;
+/// `None` when absent. Shared with the gates so both report the same errors.
+pub fn read(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Outcome> {
+    let path = dir.join(stage.file());
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return fail(
-                Code::Invalid,
-                "missing",
-                format!(
-                    "{} not found; re-spawn {} to write it",
-                    path.display(),
-                    stage.author()
-                ),
-            );
-        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return fail(
-                Code::Unavailable,
-                format!("cannot read {}: {e}", path.display()),
-                "check permissions on the session dir",
-            );
+            let error = format!("cannot read {}: {e}", path.display());
+            let hint = "check permissions on the session dir";
+            return Err(Outcome::fail(Code::Unavailable, error, hint));
         }
     };
     let reason = match serde_json::from_str(&text) {
         Ok(value) => match validate(stage, &value) {
-            Ok(_) => return report(&path, stage),
+            Ok(_) => return Ok(Some(value)),
             Err(reason) => reason,
         },
         Err(e) => format!("file is not JSON: {e}"),
     };
-    invalid(stage, "check", id, &format!("{}: {reason}", path.display()))
+    let reason = format!("{}: {reason}", path.display());
+    Err(invalid(stage, "check", id, &reason))
+}
+
+/// A required `stage` handoff absent at `path`: exit 2 with a re-spawn hint.
+pub fn missing(path: &Path, stage: Stage) -> Outcome {
+    let hint = format!(
+        "{} not found; re-spawn {} to write it",
+        path.display(),
+        stage.author()
+    );
+    Outcome::fail(Code::Invalid, "missing", hint)
 }
 
 fn report(path: &Path, stage: Stage) -> Outcome {
@@ -879,6 +878,19 @@ mod tests {
                     "{}: {field}",
                     stage.name()
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn schemas_drop_keys_the_validator_ignores() {
+        for stage in Stage::value_variants() {
+            // Arrange / Act
+            let text = schema(*stage).to_string();
+
+            // Assert
+            for key in [r#""title""#, r#""format""#, ":true"] {
+                assert!(!text.contains(key), "{}: {key}", stage.name());
             }
         }
     }

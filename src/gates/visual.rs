@@ -43,6 +43,9 @@ pub fn questions(page: &str) -> Value {
     })
 }
 
+/// A page and its `defect` noul, or why it has none.
+type PageResult = (String, Result<f64, String>);
+
 /// The gate outcome over every page.
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
@@ -57,7 +60,7 @@ pub struct Verdict {
 
 /// Any `noul >= 0.5` is a defect; else any failed page is a fallback that
 /// proceeds (never blocks); else all below pass.
-pub fn decide(results: &[(String, Result<f64, String>)]) -> Verdict {
+pub fn decide(results: &[PageResult]) -> Verdict {
     let flagged: Vec<String> = results
         .iter()
         .filter(|(_, r)| r.as_ref().is_ok_and(|n| *n >= DEFECT_THRESHOLD))
@@ -82,22 +85,17 @@ pub fn decide(results: &[(String, Result<f64, String>)]) -> Verdict {
     }
 }
 
-/// Runs `hwo gate visual`: one Clef call per `shot-<slug>.png`; no call and
-/// no log row when `plan.visual[]` is empty or absent.
-pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
-    let plan = ctx.require(Stage::Plan)?;
-    let pages: Vec<String> = serde_json::from_value(plan["visual"].clone()).unwrap_or_default();
+/// One Clef call per page screenshot, after loading every image so a bad file spends no
+/// request: each page's `defect` noul or error, and the answers of the judged pages.
+fn judge(ctx: &Ctx, pages: &[String]) -> Result<(Vec<PageResult>, Map<String, Value>), Outcome> {
     let shots: Vec<_> = (pages.iter())
         .map(|p| ctx.session.dir.join(format!("shot-{}.png", slug(p))))
         .collect();
     if let Some(shot) = shots.iter().find(|s| !s.is_file()) {
-        return Err(Outcome::Fail {
-            code: Code::Invalid,
-            error: format!("missing screenshot {}", shot.display()),
-            hint: "re-spawn BUILD to screenshot each plan.visual[] page as shot-<slug>.png in the session dir (route /a/b is shot-a-b.png, / is shot-index.png)".to_string(),
-        });
+        let error = format!("missing screenshot {}", shot.display());
+        let hint = "re-spawn BUILD to screenshot each plan.visual[] page as shot-<slug>.png in the session dir (route /a/b is shot-a-b.png, / is shot-index.png)";
+        return Err(Outcome::fail(Code::Invalid, error, hint));
     }
-    // Load every image before the first call, so a bad file spends no request.
     let images = (shots.iter())
         .map(|shot| clef::load_images(std::slice::from_ref(shot), ctx.clef.model))
         .collect::<Result<Vec<_>, _>>()?;
@@ -113,6 +111,15 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         }
         results.push((page.clone(), noul.ok_or_else(|| error.unwrap_or_default())));
     }
+    Ok((results, answers))
+}
+
+/// Runs `hwo gate visual`: one Clef call per `shot-<slug>.png`; no call and
+/// no log row when `plan.visual[]` is empty or absent.
+pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
+    let plan = ctx.require(Stage::Plan)?;
+    let pages: Vec<String> = serde_json::from_value(plan["visual"].clone()).unwrap_or_default();
+    let (results, answers) = judge(ctx, &pages)?;
     let verdict = decide(&results);
     let defect = verdict.decision == "defect";
     let errors: Vec<String> = (results.iter())

@@ -171,10 +171,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let plan = ctx.require(Stage::Plan)?;
     let issues = ctx.issues(&args.issues);
     let text = ctx.issue_text(&issues)?;
-    let facts = plan["external_facts"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let facts = (plan["external_facts"].as_array().cloned()).unwrap_or_default();
     let (proposal, offending) = propose(&facts, &text);
     let hits = trigger_hits(&plan, &facts);
     let (answer, answers, error) = ctx.judged(

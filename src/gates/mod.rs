@@ -11,7 +11,6 @@ mod tier;
 mod visual;
 
 use std::fs;
-use std::io::ErrorKind;
 
 use clap::Subcommand;
 use serde_json::{Value, json};
@@ -107,14 +106,13 @@ impl Ctx {
             .iter()
             .map(|n| {
                 let path = self.session.dir.join(format!("issue-{n}.json"));
-                let fail = |error: &str| Outcome::Fail {
-                    code: Code::Invalid,
-                    error: error.to_string(),
-                    hint: format!(
+                let fail = |error: &str| {
+                    let hint = format!(
                         "{}: gh issue view {n} --json number,title,body,url > {}",
                         path.display(),
                         path.display()
-                    ),
+                    );
+                    Outcome::fail(Code::Invalid, error, hint)
                 };
                 let text = fs::read_to_string(&path).map_err(|_| fail("missing"))?;
                 let snap: Value = serde_json::from_str(&text).map_err(|_| fail("invalid"))?;
@@ -133,55 +131,21 @@ impl Ctx {
 
     /// The snapshots' and task's texts joined, as one issue text.
     fn issue_text(&self, issues: &[u64]) -> Result<String, Outcome> {
-        let texts: Vec<String> = self
-            .issue_texts(issues)?
-            .into_iter()
-            .map(|(_, t)| t)
-            .collect();
+        let texts = self.issue_texts(issues)?;
+        let texts: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
         Ok(texts.join("\n\n---\n\n"))
     }
 
     /// The `stage` handoff validated as `hwo handoff check`; `None` when absent.
     fn handoff(&self, stage: Stage) -> Result<Option<Value>, Outcome> {
-        let path = self.session.dir.join(stage.file());
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                return Err(Outcome::Fail {
-                    code: Code::Unavailable,
-                    error: format!("cannot read {}: {e}", path.display()),
-                    hint: "check permissions on the session dir".to_string(),
-                });
-            }
-        };
-        let invalid = |reason: String| Outcome::Fail {
-            code: Code::Invalid,
-            error: "invalid".to_string(),
-            hint: format!(
-                "{}: {reason}; fix it and rerun `hwo handoff check {} --session {}`",
-                path.display(),
-                stage.name(),
-                self.session.id
-            ),
-        };
-        let value: Value =
-            serde_json::from_str(&text).map_err(|e| invalid(format!("file is not JSON: {e}")))?;
-        handoff::validate(stage, &value).map_err(invalid)?;
-        Ok(Some(value))
+        handoff::read(stage, &self.session.dir, self.session.id)
     }
 
     /// The validated `stage` handoff; absent exits 2 `missing` with a re-spawn hint.
     fn require(&self, stage: Stage) -> Result<Value, Outcome> {
-        self.handoff(stage)?.ok_or_else(|| Outcome::Fail {
-            code: Code::Invalid,
-            error: "missing".to_string(),
-            hint: format!(
-                "{} not found; re-spawn {} to write it",
-                self.session.dir.join(stage.file()).display(),
-                stage.author()
-            ),
-        })
+        let path = self.session.dir.join(stage.file());
+        self.handoff(stage)?
+            .ok_or_else(|| handoff::missing(&path, stage))
     }
 
     /// One Clef request; `Err` is the fallback reason, never fatal.
@@ -213,12 +177,10 @@ fn issue_field(issues: &[u64]) -> Value {
     match issues {
         [] => Value::Null,
         [one] => json!(one),
-        many => json!(
-            many.iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
+        many => {
+            let many: Vec<String> = many.iter().map(u64::to_string).collect();
+            json!(many.join(","))
+        }
     }
 }
 
