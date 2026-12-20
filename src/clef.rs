@@ -107,6 +107,17 @@ fn prepare(args: &JudgeArgs) -> Result<(&'static str, Value, Vec<String>), Outco
     let model = resolve_model(args.model.as_deref(), std::env::var("HWO_MODEL").ok())?;
     let text = read_input(args.input.as_deref())
         .map_err(|e| invalid(e, "pass a readable JSON file path, or `-` to read stdin"))?;
+    const BODY_CAP: usize = 256 * 1024;
+    if text.len() > BODY_CAP {
+        return Err(invalid(
+            format!(
+                "judge body is {} bytes; the limit is {} bytes (256 KiB)",
+                text.len(),
+                BODY_CAP
+            ),
+            "trim the state or split the questions across several judge calls",
+        ));
+    }
     let body: Value = serde_json::from_str(&text).map_err(|e| {
         invalid(
             format!("judge body is not valid JSON: {e}"),
@@ -116,6 +127,24 @@ fn prepare(args: &JudgeArgs) -> Result<(&'static str, Value, Vec<String>), Outco
     let (mut request, normalized) = normalize_body(body)?;
     let images = load_images(&args.images, model)?;
     if !images.is_empty() {
+        let scores: Vec<&String> = request["questions"]
+            .as_object()
+            .expect("normalize_body always maps questions")
+            .into_iter()
+            .filter(|(_, q)| q["type"] == "score")
+            .map(|(k, _)| k)
+            .collect();
+        if !scores.is_empty() {
+            let names = scores
+                .iter()
+                .map(|s| format!("\"{s}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid(
+                format!("score question(s) {names} cannot be judged with images"),
+                "score questions are not supported with images; drop --image or change the type",
+            ));
+        }
         request.insert("images".into(), json!(images));
     }
     Ok((model, Value::Object(request), normalized))
@@ -513,6 +542,7 @@ fn check_image_sizes(model: &str, sizes: &[u64]) -> Result<(), Outcome> {
 }
 
 /// Size-check, sniff and encode images as data URLs, in `--image` order.
+/// Deliberately no image dimension parsing (the 16 MP check): hwo is a local CLI with user-authored files.
 pub fn load_images(paths: &[PathBuf], model: &str) -> Result<Vec<String>, Outcome> {
     let unreadable = |path: &Path, e: std::io::Error| {
         invalid(

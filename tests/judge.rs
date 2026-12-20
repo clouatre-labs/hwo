@@ -84,6 +84,82 @@ fn too_many_images_exit_two_before_any_request() {
 
 /// Array-form questions are converted to a map and reported in `normalized`
 /// (the log row carries it when credentials are missing).
+/// Score questions with --image exit 2 before any request, naming the conflict.
+#[test]
+fn score_question_with_image_exits_two_before_any_request() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("a.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let body = r#"{"state":{},"questions":{"rate":{"type":"score","instructions":"How many?","criteria":["low","high"]}}}"#;
+
+    // Act
+    let output = judge_offline()
+        .arg("-")
+        .arg("--image")
+        .arg(&png)
+        .write_stdin(body)
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err = json_line(&output.stderr);
+    assert!(err["error"].as_str().unwrap().contains("rate"));
+    assert_eq!(
+        err["hint"].as_str().unwrap(),
+        "score questions are not supported with images; drop --image or change the type"
+    );
+}
+
+/// Bodies over 256 KiB exit 2 naming the cap, before any request.
+#[test]
+fn oversize_body_exits_two_naming_the_cap() {
+    // Arrange
+    let filler = "x".repeat(256 * 1024);
+    let body = format!(
+        r#"{{"state":"{filler}","questions":{{"q":{{"type":"noul","instructions":"?"}}}}}}"#
+    );
+
+    // Act
+    let output = judge_offline().write_stdin(body).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err = json_line(&output.stderr);
+    assert!(err["error"].as_str().unwrap().contains("256 KiB"));
+    assert_eq!(
+        err["hint"].as_str().unwrap(),
+        "trim the state or split the questions across several judge calls"
+    );
+}
+
+/// A noul question with --image passes the guards and reaches the provider
+/// (fallback exit 3 proves the request was sent with credentials removed).
+#[test]
+fn noul_question_with_image_reaches_the_provider() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("a.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+
+    // Act
+    let output = judge_offline()
+        .arg("-")
+        .arg("--image")
+        .arg(&png)
+        .write_stdin(BODY)
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    let body = json_line(&output.stdout);
+    assert_eq!(body["fallback"], true);
+}
+
 #[test]
 fn array_questions_are_normalized_to_a_map() {
     // Arrange
