@@ -36,13 +36,13 @@ fn stderr_json(output: &std::process::Output) -> Value {
 }
 
 #[test]
-fn write_stores_compact_body_with_unknown_fields() {
+fn write_stores_the_input_compact_with_order_nulls_and_normalized_verdict() {
     // Arrange
     let (repo, dir) = repo();
-    let body = "{\n  \"summary\": \"done\",\n  \"extra\": {\"k\": [1, 2]}\n}";
+    let body = "{\n  \"zeta\": {\"k\": [1, 2]},\n  \"verdict\": \"PASS WITH NOTES\",\n  \"pr_url\": null,\n  \"notes\": \"n\",\n  \"issues\": []\n}\n";
 
     // Act
-    let output = hwo(&repo, &["handoff", "write", "build", "--session", ID])
+    let output = hwo(&repo, &["handoff", "write", "check", "--session", ID])
         .write_stdin(body)
         .output()
         .unwrap();
@@ -50,8 +50,8 @@ fn write_stores_compact_body_with_unknown_fields() {
     // Assert
     assert_eq!(output.status.code(), Some(0));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let path = dir.join("03-build.json");
-    assert_eq!(report["stage"], "build");
+    let path = dir.join("04-validation.json");
+    assert_eq!(report["stage"], "check");
     assert_eq!(
         PathBuf::from(report["path"].as_str().unwrap())
             .canonicalize()
@@ -59,21 +59,24 @@ fn write_stores_compact_body_with_unknown_fields() {
         path
     );
     let written = fs::read_to_string(&path).unwrap();
-    assert_eq!(written, r#"{"extra":{"k":[1,2]},"summary":"done"}"#);
-    let check = hwo(&repo, &["handoff", "check", "build", "--session", ID])
+    assert_eq!(
+        written,
+        r#"{"zeta":{"k":[1,2]},"verdict":"pass_with_notes","pr_url":null,"notes":"n","issues":[]}"#
+    );
+    let check = hwo(&repo, &["handoff", "check", "check", "--session", ID])
         .output()
         .unwrap();
     assert_eq!(check.status.code(), Some(0));
 }
 
 #[test]
-fn write_rejects_invalid_body_naming_the_field() {
+fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
     // Arrange
     let (repo, dir) = repo();
 
     // Act
     let output = hwo(&repo, &["handoff", "write", "build", "--session", ID])
-        .write_stdin(r#"{"summary": 3}"#)
+        .write_stdin(r#"{"summary": 3, "files_changed": []}"#)
         .output()
         .unwrap();
 
@@ -81,8 +84,42 @@ fn write_rejects_invalid_body_naming_the_field() {
     assert_eq!(output.status.code(), Some(2));
     let err = stderr_json(&output);
     assert_eq!(err["error"], "invalid");
-    assert!(err["hint"].as_str().unwrap().contains("`summary`"), "{err}");
+    assert_eq!(
+        err["hint"],
+        format!(
+            "summary: expected string, got integer; fix it and rerun `hwo handoff write build --session {ID}`"
+        )
+    );
     assert!(!dir.join("03-build.json").exists());
+}
+
+#[test]
+fn check_invalid_file_hint_names_the_file_and_every_field() {
+    // Arrange
+    let (repo, dir) = repo();
+    let path = dir.join("01b-research-guard.json");
+    fs::write(
+        &path,
+        r#"{"recommendation":"a","risk_analysis":{},"warnings":[],"issue_risk":{}}"#,
+    )
+    .unwrap();
+
+    // Act
+    let output = hwo(&repo, &["handoff", "check", "guard", "--session", ID])
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let hint = stderr_json(&output)["hint"].as_str().unwrap().to_string();
+    assert!(hint.contains("01b-research-guard.json: "), "{hint}");
+    assert!(
+        hint.contains(
+            "issue_risk.outcome_alternative: missing; risk_analysis: expected array, got object"
+        ),
+        "{hint}"
+    );
+    assert!(hint.ends_with(&format!("--session {ID}`")), "{hint}");
 }
 
 #[test]
