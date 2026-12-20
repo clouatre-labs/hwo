@@ -104,15 +104,20 @@ pub fn questions(scout: &Value, guard: Option<&Value>, issue_ask: &str) -> Value
 }
 
 /// Stop rules, decided by the noul arm only: scout falsified/blocked stops at
-/// noul <= 0.3, else softens to diverges; scout sound or diverges proceeds, and
-/// noul <= 0.3 on sound is a disagreement. Returns `(verdict, decision, disagreement)`.
-pub fn decide(proposed: Verdict, consistent: f64) -> (Verdict, &'static str, bool) {
+/// noul <= 0.3, else softens to diverges; scout sound or diverges proceeds. On
+/// sound, noul <= 0.3 or a `proceed_with_deviation` choice is a disagreement.
+/// Returns `(verdict, decision, disagreement)`.
+pub fn decide(proposed: Verdict, consistent: f64, deviates: bool) -> (Verdict, &'static str, bool) {
     match proposed {
         Verdict::Falsified | Verdict::Blocked if consistent <= STOP_THRESHOLD => {
             (proposed, "stop", false)
         }
         Verdict::Falsified | Verdict::Blocked => (Verdict::Diverges, "soften", false),
-        Verdict::Sound => (proposed, "proceed", consistent <= DISAGREEMENT_THRESHOLD),
+        Verdict::Sound => (
+            proposed,
+            "proceed",
+            consistent <= DISAGREEMENT_THRESHOLD || deviates,
+        ),
         Verdict::Diverges => (proposed, "proceed", false),
     }
 }
@@ -139,7 +144,11 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         "a valid `premise_consistent` noul and `verdict` choice",
     );
     let (verdict, decision, disagreement) = match &answer {
-        Some(answer) => decide(proposed, answer.consistent),
+        Some(answer) => decide(
+            proposed,
+            answer.consistent,
+            answer.choice == "proceed_with_deviation",
+        ),
         None => {
             let (verdict, decision) = fallback(proposed);
             (verdict, decision, false)
@@ -197,11 +206,11 @@ mod tests {
     fn falsified_or_blocked_stops_at_or_below_threshold() {
         // Arrange / Act / Assert
         assert_eq!(
-            decide(Verdict::Falsified, 0.3),
+            decide(Verdict::Falsified, 0.3, false),
             (Verdict::Falsified, "stop", false)
         );
         assert_eq!(
-            decide(Verdict::Blocked, 0.1),
+            decide(Verdict::Blocked, 0.1, false),
             (Verdict::Blocked, "stop", false)
         );
     }
@@ -210,11 +219,11 @@ mod tests {
     fn falsified_or_blocked_softens_above_threshold() {
         // Arrange / Act / Assert
         assert_eq!(
-            decide(Verdict::Falsified, 0.31),
+            decide(Verdict::Falsified, 0.31, false),
             (Verdict::Diverges, "soften", false)
         );
         assert_eq!(
-            decide(Verdict::Blocked, 0.9),
+            decide(Verdict::Blocked, 0.9, false),
             (Verdict::Diverges, "soften", false)
         );
     }
@@ -223,16 +232,33 @@ mod tests {
     fn sound_proceeds_regardless_and_low_noul_is_disagreement() {
         // Arrange / Act / Assert
         assert_eq!(
-            decide(Verdict::Sound, 0.9),
+            decide(Verdict::Sound, 0.9, false),
             (Verdict::Sound, "proceed", false)
         );
         assert_eq!(
-            decide(Verdict::Sound, 0.3),
+            decide(Verdict::Sound, 0.3, false),
             (Verdict::Sound, "proceed", true)
         );
         assert_eq!(
-            decide(Verdict::Diverges, 0.0),
+            decide(Verdict::Diverges, 0.0, false),
             (Verdict::Diverges, "proceed", false)
+        );
+    }
+
+    #[test]
+    fn deviation_choice_on_sound_is_disagreement_only() {
+        // Arrange / Act / Assert
+        assert_eq!(
+            decide(Verdict::Sound, 0.9, true),
+            (Verdict::Sound, "proceed", true)
+        );
+        assert_eq!(
+            decide(Verdict::Diverges, 0.9, true),
+            (Verdict::Diverges, "proceed", false)
+        );
+        assert_eq!(
+            decide(Verdict::Falsified, 0.1, true),
+            (Verdict::Falsified, "stop", false)
         );
     }
 
