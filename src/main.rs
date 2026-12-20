@@ -95,7 +95,7 @@ enum Noun {
     Session(session::Args),
     /// JSON handoffs between agents (e.g. `hwo handoff check plan`)
     #[command(after_help = "Example: hwo handoff check plan")]
-    Handoff(Stub),
+    Handoff(handoff::Args),
     /// Clef decision gates (e.g. `hwo gate tier --proposed simple --files 2 --lines 40`)
     #[command(after_help = "Example: hwo gate tier --proposed simple --files 2 --lines 40")]
     Gate(Stub),
@@ -134,6 +134,7 @@ fn not_implemented(noun: &str) -> Outcome {
 fn main() -> ExitCode {
     let outcome = match Cli::parse().noun {
         Noun::Session(args) => session::run(args),
+        Noun::Handoff(args) => handoff::run(args),
         noun => not_implemented(noun.name()),
     };
     outcome.emit()
