@@ -13,6 +13,7 @@ path = [
   ".gitignore",
   ".editorconfig",
   ".commitlintrc.yml",
+  "Cargo.lock",
   "LICENSE",
 ]
 precedence = "override"
