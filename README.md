@@ -24,21 +24,21 @@ Prebuilt binaries with SHA-256 checksums and SLSA build provenance are on [GitHu
 
 ## Example
 
-An agent starts a session, writes a handoff, gets told exactly what to fix, and asks a gate (output trimmed to the fields an agent reads):
+An agent starts a session, writes a handoff, gets told exactly what to fix, and asks a gate (output shortened):
 
 ```console
 $ hwo session new --task "Add a --json flag to list"
-{"session":"1797772869","worktree":"~/app/.worktrees/1797772869","branch":"feat/session-1797772869","dir":"~/app/.git/hwo/1797772869","issues":[]}
+{"branch":"feat/session-1797772869","dir":"~/app/.git/hwo/1797772869","issues":[],"session":"1797772869","worktree":"~/app/.worktrees/1797772869"}
 
 $ cd ~/app/.worktrees/1797772869
 $ echo '{"summary":"Add --json","files_changed":["src/list.rs"]}' | hwo handoff write build
 {"error":"invalid","hint":"test_results: missing; fix it and rerun `hwo handoff write build --session 1797772869`"}   # exit 2
 
 $ hwo gate tier --proposed simple --files 1 --lines 20
-{"gate":"tier","decision":"confirm","tier":"simple","proposal":"simple","fallback":false,"disagreement":false,...}   # exit 0
+{...,"decision":"confirm","disagreement":false,"fallback":false,"gate":"tier",...,"tier":"simple"}   # exit 0
 ```
 
-Run it inside a git repository whose `origin` has a `main` branch; inside `.worktrees/<id>` the session id is inferred. `hwo <command> --help` lists every flag and ends with a runnable example; `hwo handoff schema <stage>` prints each handoff's JSON Schema.
+Run it inside a git repository whose `origin` has the base branch (`--base`, default `main`); inside `.worktrees/<id>` the session id is inferred. `hwo <command> --help` lists every flag and ends with a runnable example; `hwo handoff schema <stage>` prints each handoff's JSON Schema.
 
 ## Agent Contract
 

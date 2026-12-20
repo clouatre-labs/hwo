@@ -61,7 +61,7 @@ enum Verb {
         /// Session id (same as the positional form)
         #[arg(long, conflicts_with = "id")]
         session: Option<u64>,
-        /// Remove even when the worktree is dirty, broken or unmerged
+        /// Skip the refusals: dirty, broken or unmerged worktree, unreachable detached HEAD, missing origin/<base>
         #[arg(long)]
         force: bool,
         /// Also delete the session dir

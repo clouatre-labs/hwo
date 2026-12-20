@@ -7,7 +7,7 @@
 
 ## Commits
 
-Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat`, `fix`, `docs`, `refactor`, `ci`, `chore`, `test`), GPG-signed with a [DCO](https://developercertificate.org/) sign-off:
+Follow [Conventional Commits](https://www.conventionalcommits.org/) (types per `.commitlintrc.yml`), GPG-signed with a [DCO](https://developercertificate.org/) sign-off:
 
 ```bash
 git commit -S --signoff -m "feat(scope): short description"

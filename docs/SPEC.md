@@ -20,12 +20,12 @@ Second gain: gate rules (thresholds, stop rules, streak skip, log lines) move fr
 
 In: agent sessions on git worktrees, JSON handoffs between agents, Clef decision gates, a raw Clef passthrough.
 
-Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI and `gh` at session start.
+Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI and `gh` (issue snapshots in `session new`, the squash-merge lookup in `session clean`).
 
 ## 3. LLM-facing conventions
 
 - Shape: `hwo <noun> <verb>`; nouns `session`, `handoff`, `gate`, `judge`.
-- stdout: exactly one compact JSON object per command, nothing else.
+- stdout: exactly one compact JSON object per command, nothing else (`--help` and `--version` print text).
 - stderr on error: one JSON object `{"error": "...", "hint": "<the exact fix>"}`; hints name the corrected command or field.
 - Exit codes:
 
@@ -34,9 +34,9 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   | 0 | ok / proceed | continue |
   | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
   | 2 | invalid input: bad flags or subcommands (clap usage errors, same `{error, hint}` shape), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
-  | 3 | environment unavailable: `git` or `gh` missing or failing; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
+  | 3 | environment unavailable: `git` or `gh` missing or failing, a file system error, all 32 candidate session ids taken; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
-- Gates never exit 3 for model problems, missing credentials included: they apply their own fallback rule and report `"fallback": true` with exit 0 or 1, as the skill does today. They exit 3 only when git is unavailable.
+- Gates never exit 3 for model problems, missing credentials included: they apply their own fallback rule and report `"fallback": true` with exit 0 or 1, as the skill does today. They exit 3 only for git or file system failures.
 - Session resolution: `--session <id>`, else inferred when the cwd is inside `.worktrees/<id>`. Delegates never pass paths they can infer.
 - Every `--help` ends with one runnable example.
 
@@ -48,11 +48,11 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 | Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
 | Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
 
-- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name, from the repo the command already resolved). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list, or `rejected` (the error) for a body rejected with exit 2; `hwo handoff check` and `hwo handoff write` each log one row `{"stage": "handoff", "session", "handoff": "<stage>", "ok", "fields"}` (SPEC §5), `fields` naming the same paths the `invalid` hint names, empty on a pass, a missing file, or a file or `write` stdin that is not JSON. The tier streak skip stays global across repos, as today; it reads only the last 512 KiB of the log.
+- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name, from the repo the command already resolved). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list, or `rejected` (the error) for a body rejected with exit 2; `hwo handoff check` and `hwo handoff write` each log one row `{"stage": "handoff", "session", "handoff": "<stage>", "ok", "fields"}` (§5) once the session resolves and the input is read, `fields` naming the same paths the `invalid` hint names, empty on a pass, a missing file, or a file or `write` stdin that is not JSON. The tier streak skip stays global across repos, as today; it reads only the last 512 KiB of the log.
 - Unlike gates, a handoff log append failure is swallowed: `hwo handoff` never reports `log_error`, so its stdout, stderr and exit code never depend on whether the log is writable.
 - The log dir is never relative: a relative `HWO_LOG_DIR` or `XDG_STATE_HOME` is ignored, and without `HOME` the account's home directory is used; when none is known the append fails and the command reports `log_error`.
-- Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`); on collision (worktree path, session dir or branch taken, including a lost race) increment and retry, at most 32 ids. No random source.
-- Concurrency: creating the session dir `<git-common-dir>/hwo/<id>` (`mkdir`, which fails if it exists) claims an id atomically; ids whose worktree or branch `feat/session-<id>` already exists are skipped. A failed `git worktree add` removes any worktree it left, deletes that branch and the claimed dir, then exits 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). No lock files.
+- Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`). No random source.
+- Concurrency: `new` skips ids whose worktree or branch `feat/session-<id>` exists, then claims an id atomically by creating its session dir `<git-common-dir>/hwo/<id>` (`mkdir`, which fails if it exists, so a lost race moves on to the next id); it tries at most 32 ids, then exits 3. A failed `git branch` removes the claimed dir; a failed `git worktree add` removes any worktree it left, deletes that branch and the claimed dir; both exit 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). No lock files.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json` and `task.md`.
 
 ## 5. Commands
@@ -61,7 +61,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 | Command | Does |
 |---|---|
-| `hwo session new [--base main] [--issue N]... [--task <text>]` | `git worktree prune`, `git fetch origin <base>`, `git branch --no-track feat/session-<id> origin/<base>`, `git worktree add`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created; a failed fetch (missing origin or `<base>`) exits 3; `--task` (for work without an issue, combinable with `--issue`) is stored verbatim as `task.md`, a blank one exits 2 before any git call |
+| `hwo session new [--base main] [--issue N]... [--task <text>]` | `git worktree prune`, `git fetch origin <base>`, snapshots each issue via `gh issue view N --json number,title,body,url`, claims the session dir (§4), then `git branch --no-track feat/session-<id> origin/<base>` and `git worktree add`; a failed fetch (missing origin or `<base>`) or snapshot exits 3 before any worktree is created; `--task` (for work without an issue, combinable with `--issue`) is stored verbatim as `task.md`, a blank one exits 2 before any git call |
 | `hwo session resume [<id> \| --session <id>]` | reattaches worktree and branch as-is, never resets |
 | `hwo session list` | id, worktree present, branch, phase from progress, `pr_url` from `04-validation.json` |
 | `hwo session clean [<id> \| --session <id>] [--force] [--purge] [--base main]` | removes worktree and branch, never the `<base>` branch; without `--force` refuses (exit 1) a dirty or broken worktree, a detached HEAD whose commit no local branch or `origin/<base>` contains, or an unmerged branch, and exits 2 when `origin/<base>` is missing; `--force` also removes a broken worktree directory; `--purge` also deletes the session dir |
@@ -73,8 +73,8 @@ Issue text: the gates that read issue snapshots (`tier`, `premise`, `plan`) also
 Outputs:
 
 - `new` and `resume`: `{"session","worktree","branch","dir","issues"}`.
-- `list`: `{"sessions":[{"session","worktree","branch","phase","pr_url"}]}`; `worktree` is a bool (false when missing or unreadable by git), `branch` null when gone or detached, `phase` the first phase in `00-progress.json` not marked `done` or `skipped` (`COMPLETE` when all are), `pr_url` from `04-validation.json`, null when absent.
-- `clean`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --state merged --json headRefOid` finds a PR whose head commit is the local branch tip (squash merges).
+- `list`: `{"sessions":[{"session","worktree","branch","phase","pr_url"}]}`; `worktree` is a bool (false when missing or unreadable by git), `branch` null when gone or detached, `phase` the first phase in `00-progress.json` not marked `done` or `skipped` (`COMPLETE` when all are, null without a readable `phases` object), `pr_url` from `04-validation.json`, null when absent.
+- `clean`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --head <branch> --state merged --json headRefOid` finds a PR whose head commit is the local branch tip (squash merges).
 
 ### handoff
 
@@ -101,17 +101,17 @@ Fields without a type note are strings. `write` and `check` resolve the session 
 
 ### gate
 
-Each gate reads the session's handoffs, builds one Clef request from a fixed template, applies its rule, appends one log line, and prints `{"gate","decision","proposal","answers","fallback","disagreement"}`. Gates read handoffs as `hwo handoff check` validates them: a missing file exits 2 with `error: missing` and a hint to re-spawn its author, an invalid one with `error: invalid` and a hint naming the file, the field and the `hwo handoff check <stage> --session <id>` rerun.
+Each gate reads the session's handoffs, builds its Clef requests from fixed templates, applies its rule, appends one log line, and prints `{"gate","decision","proposal","answers","fallback","disagreement"}` plus its own fields, `error` (the fallback reason) and `log_error` when the append fails. Gates read handoffs as `hwo handoff check` validates them: a missing file exits 2 with `error: missing` and a hint to re-spawn its author, an invalid one with `error: invalid` and a hint naming the file, the field and the `hwo handoff check <stage> --session <id>` rerun.
 
 | Command | Inputs | Decisions (exit) |
 |---|---|---|
 | `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); adds `tier` and `judge_skipped`. One `tier_<N>` question per issue, plus `tier_task` for a task (one `tier` question without either), each issue's text under `state.issue_text.tier_<N>`; the session keeps the highest resulting tier, and its row carries that answer's `confidence`, `margin` and `probabilities`. Streak skip: the judge is skipped (never for `complex`) when the last 20 real-call tier rows (not skipped, not fallback) are all `confirm`. Fallback tie-break: the proposal stands, raised to `medium` (`escalate`) when the evidence exceeds the simple tier (`--files` > 1 or `--lines` >= 50); never overrides a judge answer |
-| `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1), decided by the `premise_consistent` noul; a `direction` choice (`proceed`/`proceed_with_deviation`) never changes the decision: on a `sound` scout, noul <= 0.3 or `proceed_with_deviation` sets `disagreement`; the log row's `direction` is that choice; fallback: scout's verdict stands (`falsified`/`blocked` stop) |
+| `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | decided by the `premise_consistent` noul: a `falsified`/`blocked` scout gives `stop` (1) at noul <= 0.3, else `soften` (0, verdict `diverges`); `sound`/`diverges` give `proceed` (0); output adds `verdict`. A `direction` choice (`proceed`/`proceed_with_deviation`) never changes the decision: on a `sound` scout, noul <= 0.3 or `proceed_with_deviation` sets `disagreement`; the log row's `direction` is that choice; fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
-| `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
+| `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); output adds `flagged` and `noul_max`; one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
 | `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass`/`pass_with_notes` (0), `fail` (1, also for any rejected anchor); the judge confirms or softens a mechanical FAIL, never creates one |
 
-`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). Each request sends up to 32 anchors' lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul (Cloudflare's 64-question cap); answers are merged, and any failed or incomplete request is a fallback. An anchor that does not parse or resolves outside the worktree (`..`, absolute, or through a symlink) is not sent: it is listed in `rejected_anchors` with a reason and fails the gate. A mechanical FAIL softens only when both `verifiable` and `supported` nouls are > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, fallback, disagreements}`, without `gate_decision` (no citation vocabulary in `x-gate-rules.telemetry`).
+`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). Each request sends up to 32 anchors' lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul (Cloudflare's 64-question cap); answers are merged, and any failed or incomplete request is a fallback. An anchor that does not parse or resolves outside the worktree (`..`, absolute, or through a symlink) is not sent: it is listed in `rejected_anchors` with a reason and fails the gate. A mechanical FAIL softens only when both `verifiable` and `supported` nouls are > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, fallback, disagreements, wording_version}`, without `gate_decision` (no citation vocabulary in `x-gate-rules.telemetry`).
 
 Every gate takes `--model` (> `HWO_MODEL` > `clef-2`) and `--session`, before or after the gate name. `--model` is checked against the same possible values as `judge --model`; an unknown `HWO_MODEL` exits 2 with a hint; both happen before any gate work and are the only model problems that are not a fallback.
 
@@ -124,36 +124,36 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 - Input body `{state, questions}`; the shape normalizations and fix hints from `decisions-judge-mcp/schema.mjs` are ported. Each applied normalization is listed in `normalized` (output and log), so the malformed-call metric stays measurable.
 - Images are positional, matching the API's `images[]` array: questions refer to "image 1", "image 2" in `--image` order. No name map, which removes the "images map" error class.
 - Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3), plus `log_error` when the log append fails.
-- More than 64 questions exit 2 (Cloudflare's per-request cap).
+- Exit 2: a body over 256 KiB, more than 64 questions (Cloudflare's per-request cap), or a `score` question with images.
 - `questions` also accepts an array of specs, each keyed by its first string-valued `id` or `name`; two entries resolving to the same key exit 2 naming the key and both indices.
 - For ad-hoc decisions; replaces the `judge` rule in the global `AGENTS.md`.
 
 ### Clef client (shared by gate and judge)
 
 - `POST https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/<model>`, bearer `CLOUDFLARE_API_TOKEN`; body `{model, state, questions[, images]}` with `model` always injected (required by all three models); `--model` > `HWO_MODEL` > `clef-2`.
-- One HTTP agent per process (`gate visual` reuses it across pages). Timeout 30 s (60 s with images), one budget across all attempts and waits. Retries: 2, on 429 and transport errors only, honoring `Retry-After` in seconds, the only form Cloudflare sends (capped at 10 s; any other value falls back to the linear backoff); a retry that would not fit the budget is not made. A 429 with Cloudflare error code 3036 or 4006 (daily allocation exhausted) and 401/403/other 4xx fail fast.
+- One HTTP agent per process (`gate visual` reuses it across pages). Timeout 30 s (60 s with images), one budget across all attempts and waits. Retries: 2, on 429 and transport errors only, honoring `Retry-After` in seconds, the only form Cloudflare sends (capped at 10 s; any other value falls back to the linear backoff); a retry that would not fit the budget is not made. A 429 with Cloudflare error code 3036 or 4006 (daily allocation exhausted) and every other status fail fast.
 - The REST response `{result, success, errors, messages}` is unwrapped to `result.{answers, model, usage}`; `success: false` or a non-empty `errors` becomes the fallback `error` text.
 - Images: PNG/JPEG/WebP data URLs, no remote URLs. Limits checked per model before the request:
 
   | Model | Max images | Per image | Total decoded |
   |---|---|---|---|
   | clef, clef-flash | 4 | 4 MiB, 16 MP | 8 MiB |
-  | clef-2 | 32 (12 when each image gets its own question) | not documented | 16 MiB |
+  | clef-2 | 32 (documented: 12 when each image gets its own question; not checked) | not documented | 16 MiB |
 
   Byte limits only; the megapixel limit and the documented 13 MiB body limit are left to the API (decisions-judge-mcp verified in 2026-12 that Cloudflare accepts larger bodies). `gate visual` sends one image per request: no positional references, no batching, only the per-image limits apply. clef-2 is sensitive to image order and picks a wrong image when no abstention option exists, so `judge --help` tells authors to add a `none` option to any choice across images.
 - Token and account id redacted from every error string.
 
 ## 6. Architecture
 
-One binary crate, about 3.5k lines plus 3.5k lines of tests, no async.
+One binary crate, about 3.6k lines plus 4k lines of tests, no async.
 
 ```text
 src/main.rs        clap derive, JSON output, exit codes
 src/git.rs         std::process::Command wrappers for git and gh
 src/session.rs     new, resume, list, clean
 src/handoff.rs     stage schemas (schemars), validation, atomic write
-src/clef.rs        request, retry, redaction
-src/log.rs         jsonl append, streak query
+src/clef.rs        judge body normalization, images, request, retry, redaction
+src/log.rs         jsonl append, tail read for the tier streak
 src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
 src/gates/{tier,premise,plan,visual,citation}.rs
 ```
@@ -180,7 +180,7 @@ Rejected: anyhow (its one call site formatted an I/O error; `std::io::Result` wi
 
 Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance files, REUSE, commitlint, markdownlint), then copy the Rust pieces from furet (`rust-toolchain.toml`, `deny.toml`, CI and release workflows).
 
-Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet (crates.io trusted publishing from the `release` GitHub Environment, required reviewer and `v*` tags only; `brew install clouatre-labs/tap/hwo`). crates.io trusted publishing can only be configured once the crate exists, so a placeholder `0.0.1` is published once by hand with an API token, as for furet. The name `hwo` is free on crates.io, GitHub and Homebrew.
+Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet, in `.github/workflows/release.yml` (AGENTS.md, Releases).
 
 ## 7. Migration
 

@@ -48,7 +48,7 @@ enum Gate {
     /// Check each plan.visual[] screenshot for layout defects, one Clef call per image
     #[command(after_help = "Example: hwo gate visual --session 1766100000")]
     Visual,
-    /// Confirm or soften CHECK's mechanical citation verdict with one Clef call
+    /// Confirm or soften CHECK's mechanical citation verdict, one Clef call per 32 anchors
     #[command(after_help = "Example: hwo gate citation --claims claims.json")]
     Citation(citation::Args),
 }
