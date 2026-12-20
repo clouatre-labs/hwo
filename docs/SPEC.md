@@ -50,7 +50,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 - Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list. The tier streak skip stays global across repos, as today.
 - Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`); on collision (worktree path, session dir or branch taken, including a lost race) increment and retry, at most 32 ids. No random source.
-- Concurrency: creating the branch `feat/session-<id>` (`git branch --no-track`) claims an id atomically; a failed `git worktree add` removes any worktree it left and deletes that branch, then exits 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file + `rename`). No lock files.
+- Concurrency: creating the branch `feat/session-<id>` (`git branch --no-track`) claims an id atomically; a failed `git worktree add` removes any worktree it left and deletes that branch, then exits 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). No lock files.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json`.
 
 ## 5. Commands
@@ -78,20 +78,20 @@ Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
 
 | Command | Does |
 |---|---|
-| `hwo handoff write <stage>` | reads stdin, validates, writes compact atomically, prints `{"path","stage"}` |
+| `hwo handoff write <stage>` | reads stdin, validates, writes the input compact (key order and nulls kept, `check` verdict normalized) atomically, prints `{"path","stage"}` |
 | `hwo handoff check <stage>` | validates the file in place (agent wrote it directly) |
-| `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts |
+| `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts: one description per field, the schema `write` and `check` validate against |
 
-Validation is tolerant: required fields are type-checked, unknown fields are kept (`#[serde(flatten)]` map); `invalid` hints name the field at fault. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
+Validation is tolerant: required fields are type-checked against the stage schema, other fields pass through unchecked; the `invalid` hint lists every failing field by full path (`premise.need.consumer: missing; steps[0]: expected string, got object`), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
 
 | Stage | File | Required |
 |---|---|---|
-| progress | `00-progress.json` | `session_id`, `phases` (map of `pending`/`in_progress`/`done`), `next_step`, `relay_count` (integer), `relay_ready` (bool) |
-| scout | `01a-research-scout.json` | `recommendation`, `conventions` (array), `file_structure_summary`, `premise.need.verdict` (`sound`/`diverges`/`falsified`), `premise.now.verdict` (`ready`/`blocked`) |
+| progress | `00-progress.json` | `session_id`, `phases` (object keyed by `SETUP`, `RESEARCH`, `PLAN`, `BUILD`, `CHECK`, `PR_REVIEW`, each optional and `pending`/`in_progress`/`done`/`skipped`; other keys rejected), `next_step`, `relay_count` (integer), `relay_ready` (bool) |
+| scout | `01a-research-scout.json` | `recommendation`, `conventions` (array), `file_structure_summary`, `premise.need` (`verdict`: `sound`/`diverges`/`falsified`, `outcome`, `evidence` (array of strings), `consumer`), `premise.now` (`verdict`: `ready`/`blocked`, `preconditions` (array of strings)) |
 | guard | `01b-research-guard.json` | `recommendation`, `risk_analysis` (array), `warnings` (array), `issue_risk.outcome_alternative` |
-| plan | `02-plan.json` | `session_id`, `worktree`, `branch`, `overview`, `complexity` (`simple`/`medium`/`complex`); when `medium` or `complex`, also `files`, `visual`, `steps`, `implementation_constraints`, `test_strategy`, `risks`, `external_facts`, `tooling`, `line_budget.total_max`, `commit_message`, `recommended_approach` |
+| plan | `02-plan.json` | `session_id`, `worktree`, `branch`, `overview`; `complexity` (`simple`/`medium`/`complex`) is optional, absent means `simple`; when `medium` or `complex`, also `files` (array), `visual` (array of strings), `steps` (array of strings), `implementation_constraints` (array of strings), `test_strategy` (object), `risks` (array of strings), `external_facts` (array), `tooling` (object), `line_budget.total_max` (integer), `commit_message`, `recommended_approach` |
 | build | `03-build.json` | `summary` |
-| check | `04-validation.json` | `verdict` (`pass`/`pass_with_notes`/`fail`), `notes`, `issues` (array); `pr_url` optional (string) |
+| check | `04-validation.json` | `verdict` (`pass`/`pass_with_notes`/`fail`; `PASS`, `PASS WITH NOTES`, `FAIL` accepted and written lowercase), `notes`, `issues` (array); `pr_url` optional (string or null) |
 
 Fields without a type note are strings. `write` and `check` resolve the session as in section 3 (`--session <id>`, else the cwd); a missing file exits 2 with `error: missing` and a hint to re-spawn its author.
 
@@ -145,7 +145,7 @@ One binary crate, about 1.5k lines, no async.
 src/main.rs        clap derive, JSON output, exit codes
 src/git.rs         std::process::Command wrappers for git and gh
 src/session.rs     new, resume, list, clean
-src/handoff.rs     stage structs (serde + schemars), atomic write
+src/handoff.rs     stage schemas (schemars), validation, atomic write
 src/clef.rs        request, retry, redaction
 src/log.rs         jsonl append, streak query
 src/gates/{tier,premise,plan,visual,citation}.rs

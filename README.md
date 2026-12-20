@@ -45,6 +45,8 @@ hwo handoff check plan --session 1766100000               # validate a file an a
 hwo handoff schema scout                                  # JSON Schema 2020-12 for delegate prompts
 ```
 
+`write` and `check` validate against the stage schema; `write` stores the input compact with its key order, and an `invalid` hint lists every failing field by path.
+
 ### gate
 
 Each gate prints `{"gate","decision","proposal","answers","fallback","disagreement"}` plus gate-specific fields, and appends one line to the decision log.
