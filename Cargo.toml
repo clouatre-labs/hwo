@@ -8,7 +8,6 @@ repository = "https://github.com/clouatre-labs/hwo"
 description = "hwo: agent sessions, JSON handoffs and Clef decision gates for coding agents"
 
 [dependencies]
-anyhow = "1.0.105"
 base64 = "0.23"
 clap = { version = "4.6", features = ["derive"] }
 gethostname = "1.1"

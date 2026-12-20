@@ -6,11 +6,10 @@
 //! Field names match the coder skill's log (`stage`, `timestamp`, `issue`,
 //! `gate_decision`, `fallback`, ...) so `scripts/coder-stats.sh` keeps working.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use anyhow::Context;
 use serde_json::{Value, json};
 
 use crate::git::git;
@@ -18,22 +17,29 @@ use crate::session::Repo;
 
 /// Lines scanned for the tier streak, as the skill's `tail -n 500`.
 pub const TAIL: usize = 500;
+/// Bytes read from the end of the log for [`tail`]; fewer lines fail safe.
+const TAIL_BYTES: u64 = 512 * 1024;
 
-/// `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl`.
-pub fn path() -> PathBuf {
+/// `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl`;
+/// `Err` when no absolute state dir is known (never a cwd-relative path).
+pub fn path() -> io::Result<PathBuf> {
     let env = |key| {
         std::env::var_os(key)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    let dir = env("HWO_LOG_DIR").unwrap_or_else(|| {
-        env("XDG_STATE_HOME")
-            .unwrap_or_else(|| env("HOME").unwrap_or_default().join(".local/state"))
-            .join("hwo")
-    });
+    let state = || {
+        (env("XDG_STATE_HOME").filter(|dir| dir.is_absolute()))
+            .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("hwo"))
+    };
+    let dir = (env("HWO_LOG_DIR").filter(|dir| dir.is_absolute()))
+        .or_else(state)
+        .ok_or_else(|| io::Error::other("no log dir: set HOME, XDG_STATE_HOME or HWO_LOG_DIR"))?;
     let host = gethostname::gethostname().to_string_lossy().into_owned();
     let short = host.split('.').next().filter(|h| !h.is_empty());
-    dir.join(format!("{}.jsonl", short.unwrap_or("unknown")))
+    Ok(dir.join(format!("{}.jsonl", short.unwrap_or("unknown"))))
 }
 
 /// `owner/name` from a GitHub-style remote URL (https or scp-like ssh).
@@ -47,8 +53,7 @@ fn owner_name(url: &str) -> Option<String> {
 }
 
 /// `owner/name` from the origin remote, else the top-level directory name.
-fn repo() -> Option<String> {
-    let repo = Repo::discover().ok()?;
+fn label(repo: &Repo) -> Option<String> {
     git(&repo.root, &["remote", "get-url", "origin"])
         .ok()
         .and_then(|url| owner_name(&url))
@@ -57,28 +62,43 @@ fn repo() -> Option<String> {
 
 /// Appends `row` plus `timestamp`, `ts` (Unix seconds, read by
 /// `coder-stats.sh` for its window) and `repo` as one `write` with `O_APPEND`.
-pub fn append(mut row: Value) -> anyhow::Result<()> {
+pub fn append(mut row: Value, repo: Option<&Repo>) -> io::Result<()> {
     let now = jiff::Timestamp::now();
     row["timestamp"] = json!(format!("{now:.0}"));
     row["ts"] = json!(now.as_second());
-    row["repo"] = json!(repo());
-    let path = path();
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
-    file.write_all(format!("{row}\n").as_bytes())
-        .with_context(|| format!("cannot append to {}", path.display()))
+    row["repo"] = json!(repo.and_then(label));
+    let path = path()?;
+    let write = || {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        file.write_all(format!("{row}\n").as_bytes())
+    };
+    write().map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot append to {}: {e}", path.display()),
+        )
+    })
 }
 
-/// Parsed rows of the last `n` lines; a missing file or malformed line is skipped.
+/// Parsed rows among the last `n` lines within the last 512 KiB; a missing
+/// or unreadable file is empty and a malformed line is skipped.
 pub fn tail(n: usize) -> Vec<Value> {
-    let text = fs::read_to_string(path()).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
+    let mut bytes = Vec::new();
+    let read = path().and_then(File::open).and_then(|mut file| {
+        let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+        file.seek(SeekFrom::Start(start))?;
+        file.read_to_end(&mut bytes)?;
+        Ok(start)
+    });
+    let Ok(start) = read else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    // Past the start, the first line may be cut: drop it.
+    let lines: Vec<&str> = text.lines().skip(usize::from(start > 0)).collect();
     lines[lines.len().saturating_sub(n)..]
         .iter()
         .filter_map(|line| serde_json::from_str(line).ok())

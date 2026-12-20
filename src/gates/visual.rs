@@ -6,32 +6,33 @@
 //! Wording, threshold and fallback are ported from the coder skill:
 //! `references/gates.md` (Visual gate). One Clef request per screenshot.
 
-use std::fs;
-use std::path::Path;
-
 use serde_json::{Map, Value, json};
 
-use super::tier::issue_field;
-use super::{MODEL, Report, ask};
-use crate::{Code, Outcome, clef, session};
+use super::{Ctx, Report, issue_field};
+use crate::handoff::Stage;
+use crate::{Code, Outcome, clef};
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 1;
 /// `noul` at or above this flags a layout defect.
 const DEFECT_THRESHOLD: f64 = 0.5;
 
-#[derive(clap::Args)]
-pub struct Args {
-    /// Session id; inferred when the cwd is inside .worktrees/<id>
-    #[arg(long)]
-    session: Option<u64>,
-}
-
 /// The `gates.md` noul question for one page, verbatim.
 fn wording(page: &str) -> String {
     format!(
         "Does the rendering in `{page}` show a layout defect: misalignment, overlap, missing styles, or broken rendering?"
     )
+}
+
+/// Screenshot file stem of a page or route: `/settings/profile` is
+/// `settings-profile`, `/` is `index`; `shot-<slug>.png` in the session dir.
+pub fn slug(page: &str) -> String {
+    let slug = page.trim_matches('/').replace('/', "-");
+    if slug.is_empty() {
+        "index".to_string()
+    } else {
+        slug
+    }
 }
 
 /// The request for one page's screenshot, sent as the only image.
@@ -81,97 +82,45 @@ pub fn decide(results: &[(String, Result<f64, String>)]) -> Verdict {
     }
 }
 
-/// `plan.visual[]`; a missing plan exits 2, an absent key is no pages.
-fn pages(dir: &Path) -> Result<Vec<String>, Outcome> {
-    let path = dir.join("02-plan.json");
-    let plan: Value = fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| Outcome::Fail {
-            code: Code::Invalid,
-            error: format!("missing or invalid plan {}", path.display()),
-            hint: "re-spawn the planner, then run `hwo handoff check plan`".to_string(),
-        })?;
-    Ok(plan["visual"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect())
-}
-
-/// One Clef request for one page: its `noul`, or the fallback reason.
-fn judge(page: &str, image: String) -> Result<(f64, Value), String> {
-    let mut body = questions(page);
-    body["images"] = json!([image]);
-    let answers = ask(&body)?;
-    let noul = answers["defect"]["noul"]
-        .as_f64()
-        .ok_or("answer has no `defect` noul")?;
-    Ok((noul, answers))
-}
-
-/// Runs `hwo gate visual`: one Clef call per `shot-<page>.png`.
-pub fn run(args: &Args) -> Outcome {
-    let (_, session) = match session::resolve(args.session) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let pages = match pages(&session.dir) {
-        Ok(pages) => pages,
-        Err(outcome) => return outcome,
-    };
-    let shots: Vec<_> = pages
-        .iter()
-        .map(|p| session.dir.join(format!("shot-{p}.png")))
+/// Runs `hwo gate visual`: one Clef call per `shot-<slug>.png`; no call and
+/// no log row when `plan.visual[]` is empty or absent.
+pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
+    let plan = ctx.require(Stage::Plan)?;
+    let pages: Vec<String> = serde_json::from_value(plan["visual"].clone()).unwrap_or_default();
+    let shots: Vec<_> = (pages.iter())
+        .map(|p| ctx.session.dir.join(format!("shot-{}.png", slug(p))))
         .collect();
     if let Some(shot) = shots.iter().find(|s| !s.is_file()) {
-        return Outcome::Fail {
+        return Err(Outcome::Fail {
             code: Code::Invalid,
             error: format!("missing screenshot {}", shot.display()),
-            hint: "re-spawn BUILD to screenshot each plan.visual[] page as shot-<name>.png in the session dir".to_string(),
-        };
+            hint: "re-spawn BUILD to screenshot each plan.visual[] page as shot-<slug>.png in the session dir (route /a/b is shot-a-b.png, / is shot-index.png)".to_string(),
+        });
     }
-    // Byte limits of the model `ask` will use, resolved once by `gates::run`.
-    let model = MODEL.get().copied().unwrap_or(clef::DEFAULT_MODEL);
-    let mut images = Vec::with_capacity(shots.len());
-    for shot in &shots {
-        match clef::load_images(std::slice::from_ref(shot), model) {
-            Ok(mut one) => images.push(one.remove(0)),
-            Err(outcome) => return outcome,
-        }
-    }
+    // Load every image before the first call, so a bad file spends no request.
+    let images = (shots.iter())
+        .map(|shot| clef::load_images(std::slice::from_ref(shot), ctx.clef.model))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut answers = Map::new();
-    let results: Vec<(String, Result<f64, String>)> = pages
-        .iter()
-        .zip(images)
-        .map(|(page, image)| {
-            let result = judge(page, image).map(|(noul, a)| {
-                answers.insert(page.clone(), a);
-                noul
-            });
-            (page.clone(), result)
-        })
-        .collect();
+    let mut results = Vec::with_capacity(pages.len());
+    for (page, image) in pages.iter().zip(images) {
+        let mut body = questions(page);
+        body["images"] = json!(image);
+        let (noul, answer, error) =
+            ctx.judged(&body, |a| a["defect"]["noul"].as_f64(), "a `defect` noul");
+        if noul.is_some() {
+            answers.insert(page.clone(), answer);
+        }
+        results.push((page.clone(), noul.ok_or_else(|| error.unwrap_or_default())));
+    }
     let verdict = decide(&results);
-    let errors: Vec<String> = results
-        .iter()
+    let defect = verdict.decision == "defect";
+    let errors: Vec<String> = (results.iter())
         .filter_map(|(page, r)| r.as_ref().err().map(|e| format!("{page}: {e}")))
         .collect();
-    let row = json!({
-        "issue": issue_field(&session.issues()),
-        "verdict": if verdict.decision == "defect" { "fail" } else { "pass" },
-        "noul_max": verdict.noul_max,
-        "gate_decision": verdict.gate_decision,
-        "pages": pages,
-        "flagged": verdict.flagged,
-        "wording_version": WORDING_VERSION,
-    });
-    let defect = verdict.decision == "defect";
-    Report {
+    let report = Report {
         gate: "visual",
-        code: if defect { Code::Decision } else { Code::Ok },
+        stop: defect,
         decision: verdict.decision,
         proposal: json!(pages),
         answers: if answers.is_empty() {
@@ -182,8 +131,21 @@ pub fn run(args: &Args) -> Outcome {
         error: (!errors.is_empty()).then(|| errors.join("; ")),
         disagreement: defect,
         extra: json!({ "flagged": verdict.flagged, "noul_max": verdict.noul_max }),
+    };
+    if pages.is_empty() {
+        let (code, out) = report.output();
+        return Ok(Outcome::Report(code, out));
     }
-    .emit(row)
+    let row = json!({
+        "issue": issue_field(&ctx.session.issues()),
+        "verdict": if defect { "fail" } else { "pass" },
+        "noul_max": verdict.noul_max,
+        "gate_decision": verdict.gate_decision,
+        "pages": pages,
+        "flagged": verdict.flagged,
+        "wording_version": WORDING_VERSION,
+    });
+    report.emit(ctx, row)
 }
 
 #[cfg(test)]
@@ -255,6 +217,22 @@ mod tests {
         // Assert
         assert_eq!(verdict.decision, "defect");
         assert_eq!(verdict.flagged, ["settings"]);
+    }
+
+    #[test]
+    fn routes_map_to_flat_screenshot_names() {
+        // Arrange
+        let cases = [
+            ("home", "home"),
+            ("/settings", "settings"),
+            ("/settings/profile/", "settings-profile"),
+            ("/", "index"),
+        ];
+
+        // Act / Assert
+        for (page, expected) in cases {
+            assert_eq!(slug(page), expected, "{page}");
+        }
     }
 
     #[test]

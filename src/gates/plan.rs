@@ -7,14 +7,11 @@
 //! ported from the coder skill: `references/gates.md` (Plan-completeness gate)
 //! and `premise-gate.schema.json` `x-gate-rules.plan_completeness`.
 
-use std::fs;
-
 use serde_json::{Value, json};
 
-use super::tier::{issue_field, issue_text};
-use super::{Report, ask};
-use crate::handoff::{Stage, validate};
-use crate::{Code, Outcome, session};
+use super::{Ctx, Report, issue_field};
+use crate::Outcome;
+use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 1;
@@ -40,9 +37,6 @@ pub struct Args {
     /// Issue whose snapshot issue-<N>.json holds the facts' text (repeatable); default: every snapshot
     #[arg(long = "issue")]
     issues: Vec<u64>,
-    /// Session id; inferred when the cwd is inside .worktrees/<id>
-    #[arg(long)]
-    session: Option<u64>,
 }
 
 /// A fact passes iff `value` is non-empty AND (`source == "grounded"` OR
@@ -172,69 +166,22 @@ fn field_list(facts: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// `02-plan.json`, validated as `hwo handoff check plan`; errors exit 2.
-fn read_plan(dir: &std::path::Path) -> Result<Value, Outcome> {
-    let path = dir.join("02-plan.json");
-    let invalid = |error: String, hint: &str| Outcome::Fail {
-        code: Code::Invalid,
-        error,
-        hint: hint.to_string(),
-    };
-    let text = fs::read_to_string(&path).map_err(|_| {
-        invalid(
-            "missing".to_string(),
-            &format!("{} not found; re-spawn PLAN to write it", path.display()),
-        )
-    })?;
-    let plan: Value = serde_json::from_str(&text).map_err(|e| {
-        invalid(
-            format!("02-plan.json is not JSON: {e}"),
-            "rewrite 02-plan.json",
-        )
-    })?;
-    validate(Stage::Plan, &plan).map_err(|reason| {
-        invalid(
-            format!("invalid 02-plan.json: {reason}"),
-            "fix the field, then run `hwo handoff check plan`",
-        )
-    })?;
-    Ok(plan)
-}
-
 /// Runs `hwo gate plan`: mechanical proposal, one Clef call, else fallback.
-pub fn run(args: &Args) -> Outcome {
-    let (_, session) = match session::resolve(args.session) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let plan = match read_plan(&session.dir) {
-        Ok(plan) => plan,
-        Err(outcome) => return outcome,
-    };
-    let issues = if args.issues.is_empty() {
-        session.issues()
-    } else {
-        args.issues.clone()
-    };
-    let text = match issue_text(&session.dir, &issues) {
-        Ok(text) => text,
-        Err(outcome) => return outcome,
-    };
+pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
+    let plan = ctx.require(Stage::Plan)?;
+    let issues = ctx.issues(&args.issues);
+    let text = ctx.issue_text(&issues)?;
     let facts = plan["external_facts"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     let (proposal, offending) = propose(&facts, &text);
     let hits = trigger_hits(&plan, &facts);
-    let (answer, answers, error) =
-        match ask(&questions(&text, &facts, proposal)).and_then(|answers| {
-            Answer::parse(&answers)
-                .map(|a| (a, answers))
-                .ok_or_else(|| "answer has no valid `completeness` choice".to_string())
-        }) {
-            Ok((answer, answers)) => (Some(answer), answers, None),
-            Err(error) => (None, Value::Null, Some(error)),
-        };
+    let (answer, answers, error) = ctx.judged(
+        &questions(&text, &facts, proposal),
+        Answer::parse,
+        "a valid `completeness` choice",
+    );
     let decision = decide(proposal, answer.as_ref());
     let row = json!({
         "issue": issue_field(&issues),
@@ -249,11 +196,7 @@ pub fn run(args: &Args) -> Outcome {
     });
     Report {
         gate: "plan_completeness",
-        code: if decision == "rework" {
-            Code::Decision
-        } else {
-            Code::Ok
-        },
+        stop: decision == "rework",
         decision,
         proposal: json!(proposal),
         answers,
@@ -265,7 +208,7 @@ pub fn run(args: &Args) -> Outcome {
             "trigger_hits": hits,
         }),
     }
-    .emit(row)
+    .emit(ctx, row)
 }
 
 #[cfg(test)]

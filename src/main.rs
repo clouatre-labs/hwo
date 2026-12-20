@@ -119,7 +119,7 @@ fn usage_error(err: &clap::Error) -> Outcome {
         .map(str::trim)
         .filter_map(|l| {
             l.strip_prefix("tip: ")
-                .or(l.starts_with("Usage: ").then_some(l))
+                .or((l.starts_with("Usage: ") || l.starts_with("[possible values: ")).then_some(l))
         })
         .collect();
     hint.push("For more information, try '--help'.");

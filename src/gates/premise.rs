@@ -8,17 +8,12 @@
 //! `x-gate-rules` (`question`, `stop_rule`, `never_create_stop`,
 //! `disagreement_rule`, `fallback`).
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
-
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::tier::{issue_field, issue_text};
-use super::{Report, ask};
-use crate::handoff::{self, Stage};
-use crate::{Code, Outcome, session};
+use super::{Ctx, Report, issue_field};
+use crate::Outcome;
+use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 1;
@@ -33,15 +28,6 @@ const PROCEED: &str = "premise sound";
 const DEVIATE: &str = "a materially better mechanism or outcome exists";
 /// `issue_risk` when GUARD did not run (medium tier).
 const NONE_FOUND: &str = "none found";
-const SCOUT_FILE: &str = "01a-research-scout.json";
-const GUARD_FILE: &str = "01b-research-guard.json";
-
-#[derive(clap::Args)]
-pub struct Args {
-    /// Session id; inferred when the cwd is inside .worktrees/<id>
-    #[arg(long)]
-    session: Option<u64>,
-}
 
 /// Premise verdict, scout's or post-softening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -139,71 +125,19 @@ pub fn fallback(proposed: Verdict) -> (Verdict, &'static str) {
     }
 }
 
-/// The validated `<name>` handoff in `file`; `None` when absent, exit 2 when invalid.
-fn load(dir: &Path, stage: Stage, name: &str, file: &str) -> Result<Option<Value>, Outcome> {
-    let path = dir.join(file);
-    let invalid = |reason: String| Outcome::Fail {
-        code: Code::Invalid,
-        error: "invalid".to_string(),
-        hint: format!("{reason}; fix it and rerun `hwo handoff check {name}`"),
-    };
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(Outcome::Fail {
-                code: Code::Unavailable,
-                error: format!("cannot read {}: {e}", path.display()),
-                hint: "check permissions on the session dir".to_string(),
-            });
-        }
-    };
-    let value: Value =
-        serde_json::from_str(&text).map_err(|e| invalid(format!("file is not JSON: {e}")))?;
-    handoff::validate(stage, &value).map_err(invalid)?;
-    Ok(Some(value))
-}
-
-/// Scout (required) and guard (optional, absent at medium tier).
-fn handoffs(dir: &Path) -> Result<(Value, Option<Value>), Outcome> {
-    let scout = load(dir, Stage::Scout, "scout", SCOUT_FILE)?.ok_or_else(|| Outcome::Fail {
-        code: Code::Invalid,
-        error: "missing".to_string(),
-        hint: format!(
-            "{} not found; re-spawn coder-scout to write it",
-            dir.join(SCOUT_FILE).display()
-        ),
-    })?;
-    Ok((scout, load(dir, Stage::Guard, "guard", GUARD_FILE)?))
-}
-
 /// Runs `hwo gate premise`: one Clef call, else fallback; `stop` exits 1.
-pub fn run(args: &Args) -> Outcome {
-    let (_, session) = match session::resolve(args.session) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let (scout, guard) = match handoffs(&session.dir) {
-        Ok(loaded) => loaded,
-        Err(outcome) => return outcome,
-    };
-    let issues = session.issues();
-    let text = match issue_text(&session.dir, &issues) {
-        Ok(text) => text,
-        Err(outcome) => return outcome,
-    };
+/// Scout is required; guard is optional (absent at medium tier).
+pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
+    let scout = ctx.require(Stage::Scout)?;
+    let guard = ctx.handoff(Stage::Guard)?;
+    let issues = ctx.issues(&[]);
+    let text = ctx.issue_text(&issues)?;
     let proposed = propose(&scout);
-    let (answer, answers, error) =
-        match ask(&questions(&scout, guard.as_ref(), &text)).and_then(|answers| {
-            Answer::parse(&answers)
-                .map(|a| (a, answers))
-                .ok_or_else(|| {
-                    "answer lacks a valid `premise_consistent` noul or `verdict` choice".to_string()
-                })
-        }) {
-            Ok((answer, answers)) => (Some(answer), answers, None),
-            Err(error) => (None, Value::Null, Some(error)),
-        };
+    let (answer, answers, error) = ctx.judged(
+        &questions(&scout, guard.as_ref(), &text),
+        Answer::parse,
+        "a valid `premise_consistent` noul and `verdict` choice",
+    );
     let (verdict, decision, disagreement) = match &answer {
         Some(answer) => decide(proposed, answer.consistent),
         None => {
@@ -221,11 +155,7 @@ pub fn run(args: &Args) -> Outcome {
     });
     Report {
         gate: "premise",
-        code: if decision == "stop" {
-            Code::Decision
-        } else {
-            Code::Ok
-        },
+        stop: decision == "stop",
         decision,
         proposal: json!(proposed),
         answers,
@@ -233,7 +163,7 @@ pub fn run(args: &Args) -> Outcome {
         disagreement,
         extra: json!({ "verdict": verdict }),
     }
-    .emit(row)
+    .emit(ctx, row)
 }
 
 #[cfg(test)]
