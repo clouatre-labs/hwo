@@ -19,7 +19,7 @@ use crate::{Code, Outcome, log};
 
 /// Model selectors accepted by Cloudflare; `model` is always sent in the body.
 pub const MODELS: [&str; 3] = ["clef", "clef-2", "clef-flash"];
-const DEFAULT_MODEL: &str = "clef-2";
+pub const DEFAULT_MODEL: &str = "clef-2";
 /// Retries after the first attempt, on 429 and transport errors only.
 const RETRIES: u32 = 2;
 const BACKOFF: Duration = Duration::from_millis(500);
@@ -407,7 +407,7 @@ fn check_image_sizes(model: &str, sizes: &[u64]) -> Result<(), Outcome> {
                 i + 1,
                 limit / MIB
             ),
-            "downscale or recompress the image, or use --model clef-2",
+            "downscale or recompress the image, or pass --model clef-2 (or set HWO_MODEL=clef-2)",
         ));
     }
     let sum: u64 = sizes.iter().sum();
@@ -424,7 +424,7 @@ fn check_image_sizes(model: &str, sizes: &[u64]) -> Result<(), Outcome> {
 }
 
 /// Size-check, sniff and encode images as data URLs, in `--image` order.
-fn load_images(paths: &[PathBuf], model: &str) -> Result<Vec<String>, Outcome> {
+pub fn load_images(paths: &[PathBuf], model: &str) -> Result<Vec<String>, Outcome> {
     let mut sizes = Vec::with_capacity(paths.len());
     for path in paths {
         let meta = std::fs::metadata(path).map_err(|e| {

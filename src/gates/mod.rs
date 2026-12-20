@@ -40,6 +40,11 @@ enum Gate {
     /// Check the plan's external facts against the issue snapshots, with one Clef call
     #[command(after_help = "Example: hwo gate plan --issue 10")]
     Plan(plan::Args),
+    /// Check each plan.visual[] screenshot for layout defects, one Clef call per image
+    #[command(
+        after_help = "Example: hwo gate visual  (reads 02-plan.json visual[] and shot-<name>.png)"
+    )]
+    Visual(visual::Args),
 }
 
 /// Model resolved once by [`run`] before any gate calls [`ask`].
@@ -55,6 +60,7 @@ pub fn run(args: Args) -> Outcome {
         Gate::Tier(args) => tier::run(&args),
         Gate::Premise(args) => premise::run(&args),
         Gate::Plan(args) => plan::run(&args),
+        Gate::Visual(args) => visual::run(&args),
     }
 }
 
@@ -65,7 +71,8 @@ fn ask(body: &Value) -> Result<Value, String> {
         .ok_or("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set")?;
     let mut body = body.clone();
     body["model"] = json!(model);
-    clef::call(&creds, model, &body, Duration::from_secs(30)).map(|r| r["answers"].clone())
+    let secs = if body.get("images").is_some() { 60 } else { 30 };
+    clef::call(&creds, model, &body, Duration::from_secs(secs)).map(|r| r["answers"].clone())
 }
 
 /// A gate's outcome, printed as `{gate, decision, proposal, answers, fallback, disagreement}`.
