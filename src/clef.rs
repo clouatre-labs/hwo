@@ -43,7 +43,7 @@ const CRITERIA_HINT: &str =
     after_help = "Images are positional: \"image 1\" is the first --image, \"image 2\" the second. \
 clef-2 is sensitive to image order and picks a wrong image when no abstention option exists: \
 add a \"none\" option to any choice across images.\n\n\
-Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"}}}' | hwo judge -"
+Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"}}}' | hwo judge -\nExample: echo '{\"state\":{\"diff\":\"+2 lines\"},\"questions\":{\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}}}}' | hwo judge -"
 )]
 pub struct JudgeArgs {
     /// Body `{state, questions}` as a JSON file, or `-` for stdin (default)
@@ -191,15 +191,72 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
             "add \"state\": the application state the questions judge, as a JSON object, array, or string",
         ));
     }
-    let Some(Value::Object(questions)) = body.remove("questions") else {
+    let Some(questions) = body.remove("questions") else {
         return Err(invalid(
             "\"questions\" is missing or not an object",
             MAP_HINT,
         ));
     };
-    let (out, normalized) = normalize_questions(questions)?;
+    let mut normalized = Vec::new();
+    let questions = match questions {
+        Value::Object(questions) => questions,
+        Value::Array(entries) => {
+            let (map, messages) = array_questions_to_map(entries)?;
+            normalized = messages;
+            map
+        }
+        _ => {
+            return Err(invalid(
+                "\"questions\" is missing or not an object",
+                MAP_HINT,
+            ));
+        }
+    };
+    let (out, more) = normalize_questions(questions)?;
+    normalized.extend(more);
     body.insert("questions".into(), Value::Object(out));
     Ok((body, normalized))
+}
+
+/// Convert array-form questions to a map keyed by the string `id` or `name`
+/// field of each entry; first occurrence wins on a key collision.
+fn array_questions_to_map(
+    entries: Vec<Value>,
+) -> Result<(Map<String, Value>, Vec<String>), Outcome> {
+    let mut out = Map::new();
+    let mut normalized = Vec::new();
+    for (i, mut entry) in entries.into_iter().enumerate() {
+        let key = entry
+            .as_object()
+            .and_then(|o| {
+                o.get("id")
+                    .or_else(|| o.get("name"))
+                    .filter(|v| v.is_string())
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_string)
+            .ok_or_else(|| {
+                invalid(
+                    format!("array question at index {i} lacks a string \"id\" or \"name\""),
+                    format!(
+                        r#"add "id" or "name" to questions[{i}]; or send a map {{name: {{type, instructions, criteria?}}}}"#
+                    ),
+                )
+            })?;
+        if out.contains_key(&key) {
+            normalized.push(format!(
+                "array questions normalized to map keyed by {key} (later duplicate at index {i} dropped)"
+            ));
+            continue;
+        }
+        if let Some(spec) = entry.as_object_mut() {
+            spec.remove("id");
+            spec.remove("name");
+        }
+        normalized.push(format!("array questions normalized to map keyed by {key}"));
+        out.insert(key, entry);
+    }
+    Ok((out, normalized))
 }
 
 /// Normalizes and validates each question spec; enforces the entry-count limits.
@@ -220,12 +277,35 @@ fn normalize_questions(
     }
     let mut normalized = Vec::new();
     let mut out = Map::new();
+    let mut failures: Vec<(String, String, String)> = Vec::new();
     for (name, spec) in questions {
         let spec = normalize_spec(&name, spec, &mut normalized);
-        validate_spec(&name, &spec).map_err(|(field, hint)| {
-            invalid(format!("invalid question at questions.{name}{field}"), hint)
-        })?;
+        if let Err((field, hint)) = validate_spec(&name, &spec) {
+            failures.push((name, field, hint));
+            continue;
+        }
         out.insert(name, spec);
+    }
+    if !failures.is_empty() {
+        let refs = failures
+            .iter()
+            .map(|(n, f, _)| format!("questions.{n}{f}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let hint = failures
+            .iter()
+            .map(|(n, f, h)| format!("questions.{n}{f}: {h}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(if failures.len() == 1 {
+            let (name, field, hint) = &failures[0];
+            invalid(
+                format!("invalid question at questions.{name}{field}"),
+                hint.clone(),
+            )
+        } else {
+            invalid(format!("invalid questions at {refs}"), hint)
+        });
     }
     Ok((out, normalized))
 }
