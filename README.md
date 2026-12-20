@@ -20,6 +20,7 @@ hwo handoff check plan                                    # validate a handoff f
 hwo gate tier --proposed simple --files 2 --lines 40      # Clef decision gate
 hwo gate premise                                          # validate the scout premise verdict
 hwo gate plan --issue 3                                   # plan external facts vs issue
+hwo gate visual                                           # layout check of each shot-<name>.png
 hwo judge question.json                                   # raw Clef passthrough
 ```
 
