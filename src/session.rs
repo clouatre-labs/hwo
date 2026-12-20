@@ -134,6 +134,23 @@ impl Repo {
 }
 
 impl Session {
+    /// Issue numbers with an `issue-<N>.json` snapshot, ascending.
+    pub fn issues(&self) -> Vec<u64> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name().into_string().ok()?;
+                name.strip_prefix("issue-")?
+                    .strip_suffix(".json")?
+                    .parse()
+                    .ok()
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     fn attached(&self) -> bool {
         self.worktree.join(".git").exists()
     }
@@ -266,19 +283,7 @@ fn resume(id: Option<u64>) -> Result<Value, Outcome> {
         git(&repo.root, &["worktree", "add", &path, &s.branch])?;
     }
     fs::create_dir_all(&s.dir).map_err(|e| io_fail(&s.dir, &e))?;
-    let issues: Vec<u64> = fs::read_dir(&s.dir)
-        .map_err(|e| io_fail(&s.dir, &e))?
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            name.strip_prefix("issue-")?
-                .strip_suffix(".json")?
-                .parse()
-                .ok()
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    s.report(&repo, &issues)
+    s.report(&repo, &s.issues())
 }
 
 fn list() -> Result<Value, Outcome> {

@@ -13,7 +13,8 @@ fn judge_offline() -> Command {
     cmd.arg("judge")
         .env_remove("CLOUDFLARE_API_TOKEN")
         .env_remove("CLOUDFLARE_ACCOUNT_ID")
-        .env_remove("HWO_MODEL");
+        .env_remove("HWO_MODEL")
+        .env("HWO_LOG_DIR", env!("CARGO_TARGET_TMPDIR"));
     cmd
 }
 
@@ -95,6 +96,7 @@ fn live_judge_reads_file_and_stdin() {
         let output = Command::cargo_bin("hwo")
             .unwrap()
             .args(["judge", arg])
+            .env("HWO_LOG_DIR", dir.path())
             .write_stdin(stdin)
             .output()
             .unwrap();
