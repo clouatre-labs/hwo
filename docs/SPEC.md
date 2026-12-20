@@ -32,7 +32,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   | Code | Meaning | Agent action |
   |---|---|---|
   | 0 | ok / proceed | continue |
-  | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty or unmerged) | read `decision` or `error`, follow the skill rule |
+  | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
   | 2 | invalid input: bad flags or subcommands (clap usage errors, same `{error, hint}` shape), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
   | 3 | environment unavailable: `git` or `gh` missing or failing; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
@@ -44,13 +44,13 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 | Data | Location | Why |
 |---|---|---|
-| Worktree | `<repo>/.worktrees/<id>` | unchanged |
+| Worktree | `<repo>/.worktrees/<id>` (`<repo>` is the main worktree's top level, so submodules get their own) | unchanged; `new` adds `.worktrees/` to `<git-common-dir>/info/exclude` unless already ignored |
 | Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
 | Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
 
 - Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list. The tier streak skip stays global across repos, as today.
-- Session id: Unix seconds; on collision (worktree path, session dir or branch taken, including after a lost `git worktree add` race) increment and retry. No random source.
-- Concurrency: `git worktree add` arbitrates sessions; handoff writes are atomic (temp file + `rename`). No lock files.
+- Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`); on collision (worktree path, session dir or branch taken, including a lost race) increment and retry, at most 32 ids. No random source.
+- Concurrency: creating the branch `feat/session-<id>` (`git branch --no-track`) claims an id atomically; a failed `git worktree add` removes any worktree it left and deletes that branch, then exits 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file + `rename`). No lock files.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json`.
 
 ## 5. Commands
@@ -59,16 +59,18 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 | Command | Does |
 |---|---|
-| `hwo session new [--base main] [--issue N]...` | `git worktree prune`, `git fetch origin <base> --prune`, `git worktree add -b feat/session-<id>`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created |
-| `hwo session resume [<id>]` | reattaches worktree and branch as-is, never resets |
-| `hwo session list` | id, worktree present, branch, phase and `pr_url` from progress |
-| `hwo session clean [<id>] [--force] [--purge] [--base main]` | removes worktree and branch; refuses (exit 1) a dirty worktree or unmerged branch without `--force`; `--purge` also deletes the session dir |
+| `hwo session new [--base main] [--issue N]...` | `git worktree prune`, `git fetch origin <base>`, `git branch --no-track feat/session-<id> origin/<base>`, `git worktree add`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created; a failed fetch (missing origin or `<base>`) exits 3 |
+| `hwo session resume [<id> \| --session <id>]` | reattaches worktree and branch as-is, never resets |
+| `hwo session list` | id, worktree present, branch, phase from progress, `pr_url` from `04-validation.json` |
+| `hwo session clean [<id> \| --session <id>] [--force] [--purge] [--base main]` | removes worktree and branch, never the `<base>` branch; without `--force` refuses (exit 1) a dirty or broken worktree, a detached HEAD whose commit no local branch or `origin/<base>` contains, or an unmerged branch, and exits 2 when `origin/<base>` is missing; `--force` also removes a broken worktree directory; `--purge` also deletes the session dir |
+
+`--base` values starting with `-` exit 2 (they would reach git as options).
 
 Outputs:
 
 - `new` and `resume`: `{"session","worktree","branch","dir","issues"}`.
-- `list`: `{"sessions":[{"session","worktree","branch","phase","pr_url"}]}`; `worktree` is a bool, `branch` null when gone, `phase` the first phase in `00-progress.json` not marked `done` (`COMPLETE` when all are), `pr_url` null when absent.
-- `clean`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --state merged` finds its PR (squash merges).
+- `list`: `{"sessions":[{"session","worktree","branch","phase","pr_url"}]}`; `worktree` is a bool (false when missing or unreadable by git), `branch` null when gone or detached, `phase` the first phase in `00-progress.json` not marked `done` or `skipped` (`COMPLETE` when all are), `pr_url` from `04-validation.json`, null when absent.
+- `clean`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --state merged --json headRefOid` finds a PR whose head commit is the local branch tip (squash merges).
 
 ### handoff
 

@@ -27,7 +27,16 @@ pub fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, Outcome> 
     let out = exec(dir, program, args)?;
     let command = format!("{program} {}", args.join(" "));
     if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        return String::from_utf8(out.stdout)
+            .map(|text| text.trim().to_string())
+            .map_err(|_| Outcome::Fail {
+                code: Code::Unavailable,
+                error: format!("`{command}` printed a non-UTF-8 path"),
+                hint: format!(
+                    "move the repository to a path with only UTF-8 characters (now {}), then rerun",
+                    dir.display()
+                ),
+            });
     }
     Err(Outcome::Fail {
         code: Code::Unavailable,
@@ -35,7 +44,10 @@ pub fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, Outcome> 
             "`{command}` failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ),
-        hint: format!("make `{command}` succeed in {}, then rerun", dir.display()),
+        hint: format!(
+            "run `{command}` in {} to see the cause, fix it, then rerun",
+            dir.display()
+        ),
     })
 }
 
