@@ -52,7 +52,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 - The log dir is never relative: a relative `HWO_LOG_DIR` or `XDG_STATE_HOME` is ignored, and without `HOME` the account's home directory is used; when none is known the append fails and the command reports `log_error`.
 - Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`); on collision (worktree path, session dir or branch taken, including a lost race) increment and retry, at most 32 ids. No random source.
 - Concurrency: creating the branch `feat/session-<id>` (`git branch --no-track`) claims an id atomically; a failed `git worktree add` removes any worktree it left and deletes that branch, then exits 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). No lock files.
-- Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json`.
+- Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json` and `task.md`.
 
 ## 5. Commands
 
@@ -60,12 +60,14 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 | Command | Does |
 |---|---|
-| `hwo session new [--base main] [--issue N]...` | `git worktree prune`, `git fetch origin <base>`, `git branch --no-track feat/session-<id> origin/<base>`, `git worktree add`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created; a failed fetch (missing origin or `<base>`) exits 3 |
+| `hwo session new [--base main] [--issue N]... [--task <text>]` | `git worktree prune`, `git fetch origin <base>`, `git branch --no-track feat/session-<id> origin/<base>`, `git worktree add`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created; a failed fetch (missing origin or `<base>`) exits 3; `--task` (for work without an issue, combinable with `--issue`) is stored verbatim as `task.md`, a blank one exits 2 before any git call |
 | `hwo session resume [<id> \| --session <id>]` | reattaches worktree and branch as-is, never resets |
 | `hwo session list` | id, worktree present, branch, phase from progress, `pr_url` from `04-validation.json` |
 | `hwo session clean [<id> \| --session <id>] [--force] [--purge] [--base main]` | removes worktree and branch, never the `<base>` branch; without `--force` refuses (exit 1) a dirty or broken worktree, a detached HEAD whose commit no local branch or `origin/<base>` contains, or an unmerged branch, and exits 2 when `origin/<base>` is missing; `--force` also removes a broken worktree directory; `--purge` also deletes the session dir |
 
 `--base` values starting with `-` exit 2 (they would reach git as options).
+
+Issue text: the gates that read issue snapshots (`tier`, `premise`, `plan`) also send `task.md`, labelled `task`, after the snapshots.
 
 Outputs:
 
@@ -102,7 +104,7 @@ Each gate reads the session's handoffs, builds one Clef request from a fixed tem
 
 | Command | Inputs | Decisions (exit) |
 |---|---|---|
-| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); adds `tier` and `judge_skipped`. One `tier_<N>` question per issue (one `tier` question without snapshots), each issue's text under `state.issue_text.tier_<N>`; the session keeps the highest resulting tier, and its row carries that answer's `confidence`, `margin` and `probabilities`. Streak skip: the judge is skipped (never for `complex`) when the last 20 real-call tier rows (not skipped, not fallback) are all `confirm`. Fallback tie-break: the proposal stands, raised to `medium` (`escalate`) when the evidence exceeds the simple tier (`--files` > 1 or `--lines` >= 50); never overrides a judge answer |
+| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); adds `tier` and `judge_skipped`. One `tier_<N>` question per issue, plus `tier_task` for a task (one `tier` question without either), each issue's text under `state.issue_text.tier_<N>`; the session keeps the highest resulting tier, and its row carries that answer's `confidence`, `margin` and `probabilities`. Streak skip: the judge is skipped (never for `complex`) when the last 20 real-call tier rows (not skipped, not fallback) are all `confirm`. Fallback tie-break: the proposal stands, raised to `medium` (`escalate`) when the evidence exceeds the simple tier (`--files` > 1 or `--lines` >= 50); never overrides a judge answer |
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1); fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |

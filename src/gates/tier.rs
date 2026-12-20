@@ -107,14 +107,16 @@ impl Answer {
     }
 }
 
-/// Question key and issue text per issue: `tier_<N>`, or one `tier`
-/// question with no text for a session without snapshots.
-fn subjects(issues: &[u64], texts: Vec<String>) -> Vec<(String, String)> {
-    if issues.is_empty() {
+/// Question key and text per labelled subject: `tier_<N>` or `tier_task`,
+/// or one `tier` question with no text for a session without any.
+fn subjects(texts: Vec<(String, String)>) -> Vec<(String, String)> {
+    if texts.is_empty() {
         return vec![("tier".to_string(), String::new())];
     }
-    let keys = issues.iter().map(|n| format!("tier_{n}"));
-    keys.zip(texts).collect()
+    texts
+        .into_iter()
+        .map(|(label, text)| (format!("tier_{label}"), text))
+        .collect()
 }
 
 /// The Constraint #9 request: one `tier_<N>` choice per issue, each issue's
@@ -211,7 +213,7 @@ pub fn highest(proposed: Tier, answers: &[Answer]) -> Option<(Tier, &'static str
 /// Runs `hwo gate tier`: streak skip, else one Clef call, else fallback.
 pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let issues = ctx.issues(&args.issues);
-    let subjects = subjects(&issues, ctx.issue_texts(&issues)?);
+    let subjects = subjects(ctx.issue_texts(&issues)?);
     let (proposed, files, lines) = (args.proposed, args.files, args.lines);
     let skipped = streak(proposed, &log::tail(log::TAIL));
     let (parsed, answers, error) = if skipped {
@@ -368,7 +370,7 @@ mod tests {
     #[test]
     fn questions_ask_one_tier_question_per_issue() {
         // Arrange
-        let subjects = subjects(&[7, 9], vec!["#7 a".into(), "#9 b".into()]);
+        let subjects = subjects(labelled(&[("7", "#7 a"), ("9", "#9 b")]));
 
         // Act
         let body = questions(&subjects, Tier::Simple, 1, 10);
@@ -385,10 +387,30 @@ mod tests {
         assert_eq!(body["questions"].as_object().unwrap().len(), 2);
     }
 
+    fn labelled(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(l, t)| (l.to_string(), t.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_task_gets_its_own_tier_task_question() {
+        // Arrange
+        let subjects = subjects(labelled(&[("7", "#7 a"), ("task", "task\n\nfix x")]));
+
+        // Act
+        let body = questions(&subjects, Tier::Simple, 1, 10);
+
+        // Assert
+        assert_eq!(body["state"]["issue_text"]["tier_task"], "task\n\nfix x");
+        assert_eq!(body["questions"].as_object().unwrap().len(), 2);
+    }
+
     #[test]
     fn a_session_without_snapshots_gets_one_tier_question() {
         // Arrange / Act
-        let subjects = subjects(&[], vec![]);
+        let subjects = subjects(vec![]);
 
         // Assert
         assert_eq!(subjects, [("tier".to_string(), String::new())]);
@@ -412,7 +434,7 @@ mod tests {
     #[test]
     fn a_missing_per_issue_answer_falls_back() {
         // Arrange
-        let subjects = subjects(&[7, 9], vec![String::new(), String::new()]);
+        let subjects = subjects(labelled(&[("7", ""), ("9", "")]));
         let answers = json!({"tier_7": {"choice": "confirm"}});
 
         // Act / Assert
