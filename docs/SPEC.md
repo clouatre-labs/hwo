@@ -177,4 +177,4 @@ Validation of the cut-over: rerun the pi-log failure count above on sessions aft
 ## 8. Open items
 
 - Exact citation gate input (`--claims` file shape) from `x-gate-rules.citation_gate` and `agents-shared/coder-check.md`.
-- Verify live that clef-2 resolves "image N" references by `images[]` order (one red/blue PNG probe, as in decisions-judge-mcp#163); this affects multi-image `judge` calls only.
+- Resolved 2026-12-19: clef-2 resolves "image N" references by `images[]` order. Probe: two solid 64x64 PNGs (red, blue), one choice question per image with a `none` option, sent through `hwo judge --image` in both orders; each answer matched its position with p >= 0.996.
