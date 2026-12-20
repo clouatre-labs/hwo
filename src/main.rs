@@ -92,7 +92,7 @@ struct Cli {
 enum Noun {
     /// Agent sessions on git worktrees (e.g. `hwo session new --issue 3`)
     #[command(after_help = "Example: hwo session new --issue 3")]
-    Session(Stub),
+    Session(session::Args),
     /// JSON handoffs between agents (e.g. `hwo handoff check plan`)
     #[command(after_help = "Example: hwo handoff check plan")]
     Handoff(Stub),
@@ -132,8 +132,11 @@ fn not_implemented(noun: &str) -> Outcome {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    not_implemented(cli.noun.name()).emit()
+    let outcome = match Cli::parse().noun {
+        Noun::Session(args) => session::run(args),
+        noun => not_implemented(noun.name()),
+    };
+    outcome.emit()
 }
 
 #[cfg(test)]
