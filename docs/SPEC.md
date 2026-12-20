@@ -33,7 +33,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   |---|---|---|
   | 0 | ok / proceed | continue |
   | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty or unmerged) | read `decision` or `error`, follow the skill rule |
-  | 2 | invalid input: bad flags (clap default), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
+  | 2 | invalid input: bad flags or subcommands (clap usage errors, same `{error, hint}` shape), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
   | 3 | environment unavailable: `git` or `gh` missing or failing; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
 - Gates never exit 3 for model problems, missing credentials included: they apply their own fallback rule and report `"fallback": true` with exit 0 or 1, as the skill does today. They exit 3 only when git is unavailable.

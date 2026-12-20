@@ -12,7 +12,7 @@ mod session;
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, error::ErrorKind};
 use serde_json::{Value, json};
 
 /// Exit codes shared by every command (SPEC §3).
@@ -103,8 +103,42 @@ enum Noun {
     Judge(clef::JudgeArgs),
 }
 
+/// A clap usage error as one `{error, hint}`: clap's message, then its tips and usage line.
+fn usage_error(err: &clap::Error) -> Outcome {
+    let text = err.render().to_string();
+    let error = match err.kind() {
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => "missing subcommand",
+        _ => text
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches("error: "),
+    };
+    let mut hint: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter_map(|l| {
+            l.strip_prefix("tip: ")
+                .or(l.starts_with("Usage: ").then_some(l))
+        })
+        .collect();
+    hint.push("For more information, try '--help'.");
+    Outcome::Fail {
+        code: Code::Invalid,
+        error: error.to_string(),
+        hint: hint.join("; "),
+    }
+}
+
 fn main() -> ExitCode {
-    let outcome = match Cli::parse().noun {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
+            e.exit()
+        }
+        Err(e) => return usage_error(&e).emit(),
+    };
+    let outcome = match cli.noun {
         Noun::Session(args) => session::run(args),
         Noun::Handoff(args) => handoff::run(args),
         Noun::Gate(args) => gates::run(args),
