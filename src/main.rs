@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
+
+//! hwo: agent sessions, JSON handoffs and Clef decision gates (SPEC §3).
+
+mod clef;
+mod gates;
+mod git;
+mod handoff;
+mod log;
+mod session;
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+/// Exit codes shared by every command (SPEC §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Code {
+    /// ok / proceed
+    Ok = 0,
+    /// decision or refusal: gate stop, rework, defect, refused clean
+    Decision = 1,
+    /// invalid input: bad flags, unknown id, missing or invalid handoff
+    Invalid = 2,
+    /// environment unavailable: git or gh missing, judge model unreachable
+    Unavailable = 3,
+}
+
+/// Result of one command: a JSON report on stdout or a `{error, hint}` on stderr.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Report(Code, Value),
+    Fail {
+        code: Code,
+        error: String,
+        hint: String,
+    },
+}
+
+/// Rendered form of an [`Outcome`]: exactly one compact JSON line on one stream.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rendered {
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub code: u8,
+}
+
+impl Outcome {
+    pub fn render(&self) -> Rendered {
+        match self {
+            Outcome::Report(code, value) => Rendered {
+                stdout: Some(value.to_string()),
+                stderr: None,
+                code: *code as u8,
+            },
+            Outcome::Fail { code, error, hint } => Rendered {
+                stdout: None,
+                stderr: Some(json!({ "error": error, "hint": hint }).to_string()),
+                code: *code as u8,
+            },
+        }
+    }
+
+    fn emit(&self) -> ExitCode {
+        let rendered = self.render();
+        if let Some(line) = rendered.stdout {
+            println!("{line}");
+        }
+        if let Some(line) = rendered.stderr {
+            eprintln!("{line}");
+        }
+        ExitCode::from(rendered.code)
+    }
+}
+
+#[derive(Parser)]
+#[command(
+    name = "hwo",
+    version,
+    about = "Agent sessions, JSON handoffs and Clef decision gates for coding agents",
+    after_help = "Example: hwo session new --issue 3"
+)]
+struct Cli {
+    #[command(subcommand)]
+    noun: Noun,
+}
+
+#[derive(Subcommand)]
+enum Noun {
+    /// Agent sessions on git worktrees (e.g. `hwo session new --issue 3`)
+    #[command(after_help = "Example: hwo session new --issue 3")]
+    Session(Stub),
+    /// JSON handoffs between agents (e.g. `hwo handoff check plan`)
+    #[command(after_help = "Example: hwo handoff check plan")]
+    Handoff(Stub),
+    /// Clef decision gates (e.g. `hwo gate tier --proposed simple --files 2 --lines 40`)
+    #[command(after_help = "Example: hwo gate tier --proposed simple --files 2 --lines 40")]
+    Gate(Stub),
+    /// Raw Clef passthrough (e.g. `hwo judge question.json`)
+    #[command(after_help = "Example: hwo judge question.json")]
+    Judge(Stub),
+}
+
+/// Placeholder arguments until the noun is implemented.
+#[derive(clap::Args)]
+struct Stub {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    args: Vec<String>,
+}
+
+impl Noun {
+    fn name(&self) -> &'static str {
+        match self {
+            Noun::Session(_) => "session",
+            Noun::Handoff(_) => "handoff",
+            Noun::Gate(_) => "gate",
+            Noun::Judge(_) => "judge",
+        }
+    }
+}
+
+/// Outcome of a noun that has no behavior yet.
+fn not_implemented(noun: &str) -> Outcome {
+    Outcome::Fail {
+        code: Code::Invalid,
+        error: format!("`hwo {noun}` is not implemented yet"),
+        hint: "run `hwo --help` for the available commands".to_string(),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    not_implemented(cli.noun.name()).emit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_renders_one_compact_line_on_stdout() {
+        // Arrange
+        let outcome = Outcome::Report(Code::Ok, json!({ "path": "a b", "stage": "plan" }));
+
+        // Act
+        let rendered = outcome.render();
+
+        // Assert
+        assert_eq!(
+            rendered,
+            Rendered {
+                stdout: Some(r#"{"path":"a b","stage":"plan"}"#.to_string()),
+                stderr: None,
+                code: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn decision_report_keeps_stdout_and_exits_one() {
+        // Arrange
+        let outcome = Outcome::Report(Code::Decision, json!({ "decision": "stop" }));
+
+        // Act
+        let rendered = outcome.render();
+
+        // Assert
+        assert_eq!(rendered.code, 1);
+        assert!(rendered.stderr.is_none());
+    }
+
+    #[test]
+    fn fail_renders_error_and_hint_on_stderr() {
+        // Arrange
+        let outcome = Outcome::Fail {
+            code: Code::Unavailable,
+            error: "git not found".to_string(),
+            hint: "install git".to_string(),
+        };
+
+        // Act
+        let rendered = outcome.render();
+
+        // Assert
+        assert_eq!(
+            rendered,
+            Rendered {
+                stdout: None,
+                stderr: Some(r#"{"error":"git not found","hint":"install git"}"#.to_string()),
+                code: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn fail_escapes_quotes_and_newlines_into_one_line() {
+        // Arrange
+        let outcome = Outcome::Fail {
+            code: Code::Invalid,
+            error: "bad \"field\"\nline two".to_string(),
+            hint: "fix it".to_string(),
+        };
+
+        // Act
+        let stderr = outcome.render().stderr.unwrap();
+
+        // Assert
+        assert!(!stderr.contains('\n'));
+        let parsed: Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(parsed["error"], "bad \"field\"\nline two");
+    }
+
+    #[test]
+    fn not_implemented_exits_invalid_with_hint() {
+        // Arrange / Act
+        let outcome = not_implemented("gate");
+
+        // Assert
+        let rendered = outcome.render();
+        assert_eq!(rendered.code, 2);
+        assert!(rendered.stderr.unwrap().contains("hwo gate"));
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+}

@@ -23,23 +23,16 @@ Review only what the PR changes. Do not flag issues in files the PR does not tou
 
 ## Source code
 
-<!-- Replace this section with rules for your project's primary language. -->
-<!-- Keep the example below, or adapt it for Python, TypeScript, Go, etc. -->
-
+- Every command emits exactly one compact JSON object on stdout, or one `{"error", "hint"}` object on
+  stderr, with exit codes 0/1/2/3 per `docs/SPEC.md` §3; flag any other `println!`/`eprintln!` output.
+- Gate logic stays pure (`propose`, `questions`, `decide`) and is tested without network.
+- Flag dependencies outside the `docs/SPEC.md` §6 table.
+- Flag `CLOUDFLARE_API_TOKEN` or account ids that could reach an error string unredacted.
 - Do not flag `.unwrap()` in test code; it is acceptable there.
-- Do not suggest adding dependencies without a justification visible in the diff.
-- Do not comment on style that the project's formatter or linter (e.g., `cargo fmt`,
-  `cargo clippy`) would catch automatically; those are enforced by CI.
+- Do not comment on style that `cargo fmt` or `cargo clippy` would catch; CI enforces both.
 
 ## General
 
 - One comment per distinct issue; do not duplicate findings across multiple inline comments.
 - Prefer a suggestion block over describing the problem when the fix is unambiguous.
 - If you have no findings, say so. Do not invent issues to appear thorough.
-
-## Adopter Notes
-
-Replace the
-**Source code** section above with rules specific to your project's language and
-toolchain. Add additional sections (Testing, Dependencies, Security) as needed.
-Keep instructions concise: prefer short imperative rules over long paragraphs.

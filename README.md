@@ -1,15 +1,49 @@
-# {{REPO_NAME}}
+# hwo
 
-Code repository template for software and tooling projects under `clouatre-labs`: golden CI and security workflows, REUSE compliance, Renovate, and AI agent scaffolding. Works out of the box for both public (`ubuntu-26.04-arm`) and private (`oci-arm`) repositories.
+Deterministic CLI for coding-agent pipelines: agent sessions on git worktrees, JSON handoffs between agents, and Clef decision gates. Agents pass flags and file paths; hwo builds model questions from fixed templates and applies gate rules in tested code. Design: [`docs/SPEC.md`](docs/SPEC.md).
 
-## Quickstart
+Status: scaffold. The commands below are stubs until v0.1.0.
 
-1. Click **Use this template** > **Create a new repository**, then clone locally.
-2. **Private repos only**: add the repository to the `oci-arm-private` runner group (CI automatically selects `oci-arm` and never bills hosted minutes).
-3. Create the repo ruleset requiring `CI Result` (command in the [shared baseline](https://github.com/clouatre-labs/.github/blob/main/docs/REPO-STANDARDS.md#branch-protection)).
-4. Replace `{{REPO_NAME}}` in this README, fill in `AGENTS.md`, and add language jobs to `.github/workflows/ci.yml` under `ci-result`'s `needs`.
-5. Start contributing (see [CONTRIBUTING.md](CONTRIBUTING.md)): Conventional Commits, GPG signature, DCO sign-off, and REUSE SPDX headers on new source files.
+## Install
+
+```bash
+brew install clouatre-labs/tap/hwo
+# or
+cargo install hwo
+```
+
+## Usage
+
+```bash
+hwo session new --issue 3                                 # worktree + session dir
+hwo handoff check plan                                    # validate a handoff file
+hwo gate tier --proposed simple --files 2 --lines 40      # Clef decision gate
+hwo judge question.json                                   # raw Clef passthrough
+```
+
+Every command prints one compact JSON object on stdout. Errors print one `{"error", "hint"}` object on stderr.
+
+| Exit | Meaning |
+|---|---|
+| 0 | ok / proceed |
+| 1 | decision or refusal (gate stop, rework, defect; refused clean) |
+| 2 | invalid input (bad flags, unknown session, missing or invalid handoff) |
+| 3 | environment unavailable (`git` or `gh`; for `judge`, credentials or model) |
+
+## Development
+
+```bash
+cargo clippy --all-targets --profile ci -- -D warnings
+cargo test
+cargo deny check advisories licenses
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): Conventional Commits, GPG signature, DCO sign-off, and REUSE SPDX headers on new source files.
 
 ## Repository Standards
 
-Issue templates, PR template, labels, and squash-only merge settings are inherited from `clouatre-labs/.github`. See [docs/REPO-STANDARDS.md](docs/REPO-STANDARDS.md) for the artifact map and post-clone checklist, and the [shared baseline](https://github.com/clouatre-labs/.github/blob/main/docs/REPO-STANDARDS.md) for runner policy and golden workflow pins.
+Issue templates, PR template, labels, and squash-only merge settings are inherited from `clouatre-labs/.github`. See [docs/REPO-STANDARDS.md](docs/REPO-STANDARDS.md) for the artifact map, and the [shared baseline](https://github.com/clouatre-labs/.github/blob/main/docs/REPO-STANDARDS.md) for runner policy and golden workflow pins.
+
+## License
+
+[Apache-2.0](LICENSE)

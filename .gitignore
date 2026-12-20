@@ -11,3 +11,6 @@ node_modules/
 
 .worktrees/
 .handoff/
+
+# Rust
+target/

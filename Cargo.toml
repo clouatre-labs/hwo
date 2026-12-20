@@ -1,0 +1,36 @@
+[package]
+name = "hwo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/clouatre-labs/hwo"
+description = "hwo: agent sessions, JSON handoffs and Clef decision gates for coding agents"
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive"] }
+gethostname = "1.1"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+ureq = { version = "3.6", features = ["json"] }
+
+[package.metadata.binstall]
+pkg-fmt = "tgz"
+pkg-url = "{ repo }/releases/download/v{ version }/hwo-{ version }-{ target }{ archive-suffix }"
+bin-dir = "hwo-{ target }/hwo"
+
+[dev-dependencies]
+assert_cmd = "2.2"
+tempfile = "3.27"
+
+[profile.ci]
+inherits = "dev"
+
+# The spec's full dependency set lands with the scaffold; commands in
+# #4-#7 use it. Remove this allow once every crate is used.
+[lints.cargo]
+unused_dependencies = "allow"

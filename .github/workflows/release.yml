@@ -1,0 +1,278 @@
+# Release: publish the crate to crates.io and create the GitHub Release.
+# KISS: single crate, one tag-driven workflow. Version bumps
+# are ordinary PRs to Cargo.toml; a signed tag on main triggers this file.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Runner policy: public-repo linux jobs on ubuntu-26.04-arm
+          # (REPO-STANDARDS); aarch64-apple-darwin needs a hosted macOS arm64
+          # runner — macos-14 is retired (unsupported-config annotation on
+          # run 49926262084). macos-15 is the next retirement candidate
+          # (GitHub keeps two current macOS images), so use macos-26 (arm64
+          # by default, GA since 2026-02-26; aptu-app precedent). The Rust
+          # target (macOS 11.0) does not depend on the build image.
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+          - target: aarch64-apple-darwin
+            runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      # Cross-linking: the arm runner lacks an x86_64 linker for the
+      # x86_64-unknown-linux-gnu target; install the GNU cross toolchain.
+      - name: Install x86_64 cross linker
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && 'x86_64-linux-gnu-gcc' || '' }}
+
+      - name: Package binary with SHA256SUMS
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          DIST="dist/hwo-${TARGET}"
+          mkdir -p "$DIST"
+          cp "target/${TARGET}/release/hwo" "$DIST/hwo"
+          # BSD/macOS and GNU coreutils differ; use portable `shasum -a 256`.
+          (cd "$DIST" && shasum -a 256 hwo > SHA256SUMS)
+          tar -czf "dist/hwo-${VERSION#v}-${TARGET}.tar.gz" -C dist "hwo-${TARGET}"
+          rm -rf "$DIST"
+          sha_out=$(shasum -a 256 "dist/hwo-${VERSION#v}-${TARGET}.tar.gz" | cut -d' ' -f1)
+          echo "${sha_out}  hwo-${VERSION#v}-${TARGET}.tar.gz" > "dist/hwo-${VERSION#v}-${TARGET}.tar.gz.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish and Release
+    needs: [build-binaries]
+    environment: release
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+    permissions:
+      contents: write   # create the GitHub Release
+      id-token: write   # crates.io trusted publishing (OIDC token exchange) + provenance attestation
+      attestations: write # SLSA build provenance for release artifacts
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Verify tag matches Cargo.toml version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          TOML="$(grep -m1 '^version' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          if [ "$TAG" != "$TOML" ]; then
+            echo "ERROR: tag v$TAG does not match Cargo.toml version $TOML"
+            exit 1
+          fi
+          echo "Version verified: $TOML"
+
+      - name: Publish to crates.io (trusted publishing)
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: cargo publish
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+      - name: Download built binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Create GitHub Release
+        run: gh release create "$TAG" --verify-tag --generate-notes --title "hwo $TAG" dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+
+  update-homebrew:
+    name: Update Homebrew Formula
+    needs: [release]
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+    permissions: {}
+    steps:
+      - name: Mint homebrew-tap app token
+        id: tap-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.ORG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ORG_APP_PRIVATE_KEY }}
+          owner: clouatre-labs
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout homebrew-tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: clouatre-labs/homebrew-tap
+          token: ${{ steps.tap-token.outputs.token }}
+          path: homebrew-tap
+          persist-credentials: false
+
+      - name: Update formula URL and SHA256
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }} # gh api below reads the public release assets
+        run: |
+          set -euo pipefail
+          # The formula pins the prebuilt release archives (one per target,
+          # matching the build-binaries matrix), not the source archive.
+          # Pull the .sha256 sidecar uploaded beside each asset.
+          FORMULA="homebrew-tap/Formula/hwo.rb"
+          # No explicit `version` line: brew derives it from the URL.
+          VER="${TAG#v}"
+          for target in aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            ASSET="hwo-${VER}-${target}.tar.gz"
+            # Sidecar content is "<hash>  <filename>"; keep the hash only.
+            SHA256="$(gh api "repos/clouatre-labs/hwo/releases/tags/${TAG}" \
+              --jq ".assets[] | select(.name == \"${ASSET}.sha256\") | .browser_download_url" | xargs curl -fsSL | awk '{print $1}')"
+            NEW_URL="https://github.com/clouatre-labs/hwo/releases/download/${TAG}/${ASSET}"
+            # Replace the url line naming this target and the sha256 line
+            # immediately after it (positional, not first-match-global).
+            awk -v t="${target}" -v u="${NEW_URL}" -v s="${SHA256}" '
+              $0 ~ "-" t "\\.tar\\.gz" && /url / {
+                sub(/https:[^"]*/, u); print; wantsha = 1; next
+              }
+              wantsha && /sha256 "/ {
+                sub(/sha256 "[a-f0-9]{64}"/, "sha256 \"" s "\"")
+                wantsha = 0
+              }
+              { print }
+            ' "$FORMULA" > "$FORMULA.tmp" && mv "$FORMULA.tmp" "$FORMULA"
+          done
+          grep -q "download/${TAG}/hwo-${VER}-aarch64-apple-darwin.tar.gz" "$FORMULA" || {
+            echo "ERROR: Formula/hwo.rb was not updated" >&2
+            exit 1
+          }
+
+      - name: Commit formula update via GraphQL
+        env:
+          GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd homebrew-tap
+          BRANCH_NAME="update-hwo-${TAG}"
+          REPO="clouatre-labs/homebrew-tap"
+
+          if git ls-remote --exit-code origin "$BRANCH_NAME" >/dev/null 2>&1; then
+            gh api -X DELETE "repos/${REPO}/git/refs/heads/${BRANCH_NAME}"
+          fi
+
+          MAIN_SHA="$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')"
+          gh api "repos/${REPO}/git/refs" \
+            -f ref="refs/heads/${BRANCH_NAME}" \
+            -f sha="${MAIN_SHA}" >/dev/null
+
+          B64_CONTENT="$(base64 -w0 Formula/hwo.rb)"
+          jq -n \
+            --arg branch "${BRANCH_NAME}" \
+            --arg expectedHeadOid "${MAIN_SHA}" \
+            --arg headline "chore(hwo): update formula to ${TAG}" \
+            --arg path "Formula/hwo.rb" \
+            --arg b64 "${B64_CONTENT}" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {
+                input: {
+                  branch: { repositoryNameWithOwner: "clouatre-labs/homebrew-tap", branchName: $branch },
+                  expectedHeadOid: $expectedHeadOid,
+                  message: { headline: $headline },
+                  fileChanges: {
+                    additions: [ { path: $path, contents: $b64 } ]
+                  }
+                }
+              }
+            }' | gh api graphql --input -
+
+      - name: Create pull request and merge when green
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd homebrew-tap
+          BRANCH_NAME="update-hwo-${TAG}"
+
+          gh pr create \
+            --title "chore(hwo): update formula to ${TAG}" \
+            --body "Automated formula update for hwo ${TAG}." \
+            --head "$BRANCH_NAME" \
+            --base main
+
+          MERGED=""
+          for _ in $(seq 1 15); do
+            sleep 60
+            STATE="$(gh pr view "$BRANCH_NAME" --json state --jq .state)"
+            if [ "$STATE" = "MERGED" ]; then
+              MERGED=1
+              break
+            fi
+            STATUS="$(gh pr view "$BRANCH_NAME" --json mergeStateStatus --jq .mergeStateStatus)"
+            if [ "$STATUS" = "CLEAN" ]; then
+              gh pr merge "$BRANCH_NAME" --squash --delete-branch && MERGED=1 && break
+            fi
+          done
+          if [ -z "$MERGED" ]; then
+            echo "PR not merged within timeout (mergeStateStatus: $(gh pr view "$BRANCH_NAME" --json mergeStateStatus --jq .mergeStateStatus))" >&2
+            exit 1
+          fi
