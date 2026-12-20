@@ -269,6 +269,20 @@ mod types {
     pub struct Build {
         /// Brief description of the change.
         summary: String,
+        /// Files BUILD changed; CHECK stages exactly these.
+        files_changed: Vec<String>,
+        /// Test counts CHECK reads.
+        test_results: TestResults,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct TestResults {
+        /// Tests that passed.
+        passed: u64,
+        /// Tests that failed.
+        failed: u64,
+        /// Tests skipped or ignored.
+        skipped: u64,
     }
 
     #[derive(JsonSchema)]
@@ -736,7 +750,8 @@ mod tests {
             Stage::Plan => {
                 json!({"session_id": "1", "worktree": "/w", "branch": "b", "overview": "o"})
             }
-            Stage::Build => json!({"summary": "done", "files_changed": ["a.rs"], "x": {"y": null}}),
+            Stage::Build => json!({"summary": "done", "files_changed": ["a.rs"],
+                "test_results": {"passed": 1, "failed": 0, "skipped": 0}, "x": {"y": null}}),
             Stage::Check => json!({"verdict": "pass", "notes": "n", "issues": [], "pr_url": null}),
         }
     }

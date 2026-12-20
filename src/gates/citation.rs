@@ -221,7 +221,7 @@ fn excerpts<'a>(ctx: &Ctx, claims: &'a [Claim]) -> (Vec<Sent<'a>>, Vec<Value>) {
 }
 
 /// Runs `hwo gate citation`: one Clef call per 32 anchors, else fallback
-/// (the mechanical verdict stands); rejected anchors are reported, not sent.
+/// (the mechanical verdict stands); a rejected anchor is reported, not sent, and fails the gate.
 pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let claims = load(&args.claims)?;
     let (sent, rejected) = excerpts(ctx, &claims);
@@ -234,12 +234,13 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         }
     };
     let judged = (!answers.is_null()).then_some(&answers);
-    let proposal = if claims.iter().all(|c| c.verified) {
+    let proposal = if rejected.is_empty() && claims.iter().all(|c| c.verified) {
         "pass"
     } else {
         "fail"
     };
     let (verdict, disagreements) = decide(&claims, judged);
+    let verdict = if rejected.is_empty() { verdict } else { "fail" };
     let row = json!({
         "issue": issue_field(&ctx.session.issues()),
         "verdict": verdict,

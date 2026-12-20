@@ -352,7 +352,7 @@ fn citation_fallback_keeps_a_mechanical_fail_and_logs_one_row() {
 }
 
 #[test]
-fn citation_reports_escaping_anchors_without_sending_them() {
+fn citation_fails_on_rejected_anchors_without_sending_them() {
     // Arrange
     let (repo, logs) = repo();
     let claims = json!({"claims": [
@@ -363,10 +363,11 @@ fn citation_reports_escaping_anchors_without_sending_them() {
     // Act
     let output = citation(&repo, &logs, &claims).output().unwrap();
 
-    // Assert: nothing was sent, so no call and no fallback
-    assert_eq!(output.status.code(), Some(0));
+    // Assert: nothing was sent, so no call and no fallback; a rejected anchor fails
+    assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["fallback"], false);
+    assert_eq!(report["decision"], "fail");
     let rejected = report["rejected_anchors"].as_array().unwrap();
     assert_eq!(rejected[0]["reason"], "outside the worktree");
     assert_eq!(rejected[1]["anchor"], "README.md");

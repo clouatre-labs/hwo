@@ -123,7 +123,7 @@ fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
         &logs,
         &["handoff", "write", "build", "--session", ID],
     )
-    .write_stdin(r#"{"summary": 3, "files_changed": []}"#)
+    .write_stdin(r#"{"summary": 3, "files_changed": [], "test_results": {"passed": 1, "failed": 0, "skipped": 0}}"#)
     .output()
     .unwrap();
 
@@ -305,7 +305,11 @@ fn schema_prints_one_draft_2020_12_document() {
 fn check_infers_session_from_worktree_cwd() {
     // Arrange
     let (repo, logs, dir) = repo();
-    fs::write(dir.join("03-build.json"), r#"{"summary":"s"}"#).unwrap();
+    fs::write(
+        dir.join("03-build.json"),
+        r#"{"summary":"s","files_changed":[],"test_results":{"passed":0,"failed":0,"skipped":0}}"#,
+    )
+    .unwrap();
     let cwd = repo.path().join(".worktrees").join(ID);
     fs::create_dir_all(&cwd).unwrap();
 

@@ -94,7 +94,7 @@ Validation is tolerant: required fields are type-checked against the stage schem
 | scout | `01a-research-scout.json` | `recommendation`, `conventions` (array), `file_structure_summary`, `premise.need` (`verdict`: `sound`/`diverges`/`falsified`, `outcome`, `evidence` (array of strings), `consumer`), `premise.now` (`verdict`: `ready`/`blocked`, `preconditions` (array of strings)) |
 | guard | `01b-research-guard.json` | `recommendation`, `risk_analysis` (array), `warnings` (array), `issue_risk.outcome_alternative` |
 | plan | `02-plan.json` | `session_id`, `worktree`, `branch`, `overview`; `complexity` (`simple`/`medium`/`complex`) is optional, absent means `simple`; when `medium` or `complex`, also `files` (array), `visual` (array of strings), `steps` (array of strings), `implementation_constraints` (array of strings), `test_strategy` (object), `risks` (array of strings), `external_facts` (array), `tooling` (object), `line_budget.total_max` (integer), `commit_message`, `recommended_approach` |
-| build | `03-build.json` | `summary` |
+| build | `03-build.json` | `summary`, `files_changed` (strings), `test_results` (`passed`, `failed`, `skipped` integers) |
 | check | `04-validation.json` | `verdict` (`pass`/`pass_with_notes`/`fail`; `PASS`, `PASS WITH NOTES`, `FAIL` accepted and written lowercase), `notes`, `issues` (array); `pr_url` optional (string or null) |
 
 Fields without a type note are strings. `write` and `check` resolve the session as in section 3 (`--session <id>`, else the cwd); a missing file exits 2 with `error: missing` and a hint to re-spawn its author.
@@ -109,9 +109,9 @@ Each gate reads the session's handoffs, builds one Clef request from a fixed tem
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1); fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
-| `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass`/`pass_with_notes` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
+| `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass`/`pass_with_notes` (0), `fail` (1, also for any rejected anchor); the judge confirms or softens a mechanical FAIL, never creates one |
 
-`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). Each request sends up to 32 anchors' lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul (Cloudflare's 64-question cap); answers are merged, and any failed or incomplete request is a fallback. An anchor that does not parse or resolves outside the worktree (`..`, absolute, or through a symlink) is not sent: it is listed in `rejected_anchors` with a reason and keeps its mechanical verdict. A mechanical FAIL softens only when both `verifiable` and `supported` nouls are > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, fallback, disagreements}`, without `gate_decision` (no citation vocabulary in `x-gate-rules.telemetry`).
+`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). Each request sends up to 32 anchors' lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul (Cloudflare's 64-question cap); answers are merged, and any failed or incomplete request is a fallback. An anchor that does not parse or resolves outside the worktree (`..`, absolute, or through a symlink) is not sent: it is listed in `rejected_anchors` with a reason and fails the gate. A mechanical FAIL softens only when both `verifiable` and `supported` nouls are > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, fallback, disagreements}`, without `gate_decision` (no citation vocabulary in `x-gate-rules.telemetry`).
 
 Every gate takes `--model` (> `HWO_MODEL` > `clef-2`) and `--session`, before or after the gate name. `--model` is checked against the same possible values as `judge --model`; an unknown `HWO_MODEL` exits 2 with a hint; both happen before any gate work and are the only model problems that are not a fallback.
 
@@ -144,7 +144,7 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 
 ## 6. Architecture
 
-One binary crate, about 1.5k lines, no async.
+One binary crate, about 3.5k lines plus 3.5k lines of tests, no async.
 
 ```text
 src/main.rs        clap derive, JSON output, exit codes
