@@ -1,6 +1,6 @@
 # hwo specification
 
-Status: accepted for v0.1.0 implementation. Replaces `decisions-judge-mcp` in the coder skill; `furet` keeps PR review.
+Status: accepted; implemented through v0.2.0. Replaces `decisions-judge-mcp` in the coder skill; `furet` keeps PR review.
 
 ## 1. Why
 
