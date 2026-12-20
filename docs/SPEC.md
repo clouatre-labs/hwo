@@ -131,7 +131,7 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 ### Clef client (shared by gate and judge)
 
 - `POST https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/<model>`, bearer `CLOUDFLARE_API_TOKEN`; body `{model, state, questions[, images]}` with `model` always injected (required by all three models); `--model` > `HWO_MODEL` > `clef-2`.
-- One HTTP agent per process (`gate visual` reuses it across pages). Timeout 30 s (60 s with images), one budget across all attempts and waits. Retries: 2, on 429 and transport errors only, honoring `Retry-After` in seconds or as an HTTP-date (capped at 10 s); a retry that would not fit the budget is not made. A 429 with Cloudflare error code 3036 or 4006 (daily allocation exhausted) and 401/403/other 4xx fail fast.
+- One HTTP agent per process (`gate visual` reuses it across pages). Timeout 30 s (60 s with images), one budget across all attempts and waits. Retries: 2, on 429 and transport errors only, honoring `Retry-After` in seconds, the only form Cloudflare sends (capped at 10 s; any other value falls back to the linear backoff); a retry that would not fit the budget is not made. A 429 with Cloudflare error code 3036 or 4006 (daily allocation exhausted) and 401/403/other 4xx fail fast.
 - The REST response `{result, success, errors, messages}` is unwrapped to `result.{answers, model, usage}`; `success: false` or a non-empty `errors` becomes the fallback `error` text.
 - Images: PNG/JPEG/WebP data URLs, no remote URLs. Limits checked per model before the request:
 
