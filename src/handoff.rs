@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
 use schemars::schema_for;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::{Code, Outcome, log, session};
 
@@ -94,9 +94,10 @@ impl Stage {
 #[allow(dead_code)]
 mod types {
     use schemars::JsonSchema;
+    use serde::Deserialize;
     use serde_json::{Map, Value};
 
-    #[derive(Default, JsonSchema)]
+    #[derive(Default, JsonSchema, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum PhaseStatus {
         #[default]
@@ -106,7 +107,7 @@ mod types {
         Skipped,
     }
 
-    #[derive(Default, JsonSchema)]
+    #[derive(Default, JsonSchema, Deserialize)]
     #[serde(default, deny_unknown_fields, rename_all = "SCREAMING_SNAKE_CASE")]
     pub struct Phases {
         /// Worktree and session setup.
@@ -124,7 +125,7 @@ mod types {
     }
 
     /// 00-progress.json, written by the orchestrator and read by its successors and coder-relay.
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Progress {
         /// Session id.
         session_id: String,
@@ -138,7 +139,7 @@ mod types {
         relay_ready: bool,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum NeedVerdict {
         Sound,
@@ -146,14 +147,14 @@ mod types {
         Falsified,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum NowVerdict {
         Ready,
         Blocked,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Need {
         /// Verdict on the need.
         verdict: NeedVerdict,
@@ -165,7 +166,7 @@ mod types {
         consumer: String,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Now {
         /// Verdict on readiness.
         verdict: NowVerdict,
@@ -173,7 +174,7 @@ mod types {
         preconditions: Vec<String>,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Premise {
         /// Is the need real.
         need: Need,
@@ -182,7 +183,7 @@ mod types {
     }
 
     /// 01a-research-scout.json, written by coder-scout.
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Scout {
         /// Chosen approach and why.
         recommendation: String,
@@ -194,14 +195,14 @@ mod types {
         premise: Premise,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct IssueRisk {
         /// Better mechanism or outcome the issue forecloses, or none found.
         outcome_alternative: String,
     }
 
     /// 01b-research-guard.json, written by coder-guard.
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Guard {
         /// Chosen approach and why.
         recommendation: String,
@@ -213,22 +214,26 @@ mod types {
         issue_risk: IssueRisk,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(Default, JsonSchema, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum Complexity {
+        #[default]
         Simple,
         Medium,
         Complex,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(Default, JsonSchema, Deserialize)]
     pub struct LineBudget {
         /// Maximum changed lines, tests included.
         total_max: u64,
     }
 
+    // `complexity` and the medium/complex-only fields below default when absent (the
+    // simple tier); `validate` re-checks them against `PLAN_FULL_KEYS` when `complexity`
+    // is `medium` or `complex` (not a doc comment: schemars reads `///` into the schema).
     /// 02-plan.json, written by the orchestrator; the simple tier writes the first four fields only.
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Plan {
         /// Session id.
         session_id: String,
@@ -239,33 +244,45 @@ mod types {
         /// Two or three sentence summary.
         overview: String,
         /// Tier; absent means simple.
+        #[serde(default)]
         complexity: Complexity,
         /// Files to touch, each with path and line_range.
+        #[serde(default)]
         files: Vec<Value>,
         /// Pages or routes to screenshot; empty for non-UI changes.
+        #[serde(default)]
         visual: Vec<String>,
         /// Ordered implementation steps.
+        #[serde(default)]
         steps: Vec<String>,
         /// Must and must-not rules for the build.
+        #[serde(default)]
         implementation_constraints: Vec<String>,
         /// Test behaviors and existing coverage.
+        #[serde(default)]
         test_strategy: Map<String, Value>,
         /// Risks carried over from the guard analysis.
+        #[serde(default)]
         risks: Vec<String>,
         /// External facts with kind, value and source.
+        #[serde(default)]
         external_facts: Vec<Value>,
         /// Language, test command, linter and formatter.
+        #[serde(default)]
         tooling: Map<String, Value>,
         /// Line budget for the change.
+        #[serde(default)]
         line_budget: LineBudget,
         /// Conventional commit subject.
+        #[serde(default)]
         commit_message: String,
         /// Chosen approach, reasoned from scout and guard.
+        #[serde(default)]
         recommended_approach: String,
     }
 
     /// 03-build.json, written by coder-build.
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Build {
         /// Brief description of the change.
         summary: String,
@@ -275,7 +292,7 @@ mod types {
         test_results: TestResults,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct TestResults {
         /// Tests that passed.
         passed: u64,
@@ -285,7 +302,7 @@ mod types {
         skipped: u64,
     }
 
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum CheckVerdict {
         Pass,
@@ -294,7 +311,7 @@ mod types {
     }
 
     /// 04-validation.json, written by coder-check.
-    #[derive(JsonSchema)]
+    #[derive(JsonSchema, Deserialize)]
     pub struct Validation {
         /// Overall verdict; PASS, PASS WITH NOTES and FAIL are stored lowercase.
         verdict: CheckVerdict,
@@ -347,29 +364,103 @@ pub fn schema(stage: Stage) -> Value {
 }
 
 /// Drops keys the validator ignores (`title`, `format`, `items: true`,
-/// `additionalProperties: true`), so delegates read fewer tokens.
+/// `additionalProperties: true`, `default` added by the Plan medium/complex
+/// fields' `#[serde(default)]`), so delegates read fewer tokens.
 fn strip(schema: &mut Value) {
     if let Some(map) = schema.as_object_mut() {
-        map.retain(|k, v| !(k == "title" || k == "format" || *v == true));
+        map.retain(|k, v| !(k == "title" || k == "format" || k == "default" || *v == true));
         map.values_mut().for_each(strip);
     }
 }
 
-/// Validate a handoff body; returns it with a check verdict normalized, or
-/// every failing field as a `(path, reason)` pair.
+/// Validate a handoff body by deserializing it into the stage's type; returns it
+/// with a check verdict normalized, or the failing field as a `(path, reason)` pair,
+/// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the medium or
+/// complex tier.
 pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, String)>> {
     let mut value = value.clone();
     if stage == Stage::Check {
         normalize_verdict(&mut value);
     }
-    let schema = schema(stage);
-    let mut errors = Vec::new();
-    check_value(&schema, &schema, &value, "", &mut errors);
+    let mut errors: Vec<(String, String)> =
+        deserialize_stage(stage, &value).err().into_iter().collect();
+    if stage == Stage::Plan {
+        errors.extend(missing_plan_keys(&value));
+    }
     if errors.is_empty() {
         Ok(value)
     } else {
         Err(errors)
     }
+}
+
+/// Deserialize `value` into `stage`'s type, discarding it: only the first failing
+/// field (by path) is reported, since deserialization stops there.
+fn deserialize_stage(stage: Stage, value: &Value) -> Result<(), (String, String)> {
+    macro_rules! check {
+        ($t:ty) => {
+            serde_path_to_error::deserialize::<_, $t>(value.clone())
+                .map(drop)
+                .map_err(path_error)
+        };
+    }
+    match stage {
+        Stage::Progress => check!(types::Progress),
+        Stage::Scout => check!(types::Scout),
+        Stage::Guard => check!(types::Guard),
+        Stage::Plan => check!(types::Plan),
+        Stage::Build => check!(types::Build),
+        Stage::Check => check!(types::Validation),
+    }
+}
+
+/// `(path, reason)` from a `serde_path_to_error` failure: a "missing field `x`"
+/// becomes `<parent>.x: missing` (the library's path stops at the containing
+/// object); every other message is serde's own, as `<path>: <message>`. An empty
+/// path (the body itself, or the containing object at the root) reads as
+/// `top level` only when there is no field name to append.
+fn path_error(err: serde_path_to_error::Error<serde_json::Error>) -> (String, String) {
+    let path = err.path().to_string();
+    let parent = if path == "." { String::new() } else { path };
+    let message = err.inner().to_string();
+    if let Some(field) = message
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.strip_suffix('`'))
+    {
+        let full = if parent.is_empty() {
+            field.to_string()
+        } else {
+            format!("{parent}.{field}")
+        };
+        return (full, "missing".to_string());
+    }
+    let full = if parent.is_empty() {
+        "top level".to_string()
+    } else {
+        parent
+    };
+    (full, message)
+}
+
+/// Every `PLAN_FULL_KEYS` entry absent from `value`, when `complexity` is `medium`
+/// or `complex`; empty for the simple tier or a non-object body (the generic
+/// deserialize error already covers that).
+fn missing_plan_keys(value: &Value) -> Vec<(String, String)> {
+    let Some(object) = value.as_object() else {
+        return Vec::new();
+    };
+    let medium_or_complex = matches!(
+        object.get("complexity").and_then(Value::as_str),
+        Some("medium" | "complex")
+    );
+    if !medium_or_complex {
+        return Vec::new();
+    }
+    PLAN_FULL_KEYS
+        .iter()
+        .filter(|key| !object.contains_key(**key))
+        .map(|key| (key.to_string(), "missing".to_string()))
+        .collect()
 }
 
 /// `path: reason` for each failing field, joined by `; `: the stderr error text.
@@ -390,127 +481,6 @@ fn normalize_verdict(value: &mut Value) {
         _ => return,
     };
     value["verdict"] = json!(canonical);
-}
-
-/// Push `path: reason` for each way `value` breaks `schema`, covering the
-/// keywords schemars emits for the stage types plus the plan's `if`/`then`.
-fn check_value(
-    root: &Value,
-    schema: &Value,
-    value: &Value,
-    path: &str,
-    errors: &mut Vec<(String, String)>,
-) {
-    if let Some(name) = schema["$ref"]
-        .as_str()
-        .and_then(|r| r.strip_prefix("#/$defs/"))
-    {
-        return check_value(root, &root["$defs"][name], value, path, errors);
-    }
-    let at = if path.is_empty() { "top level" } else { path };
-    if let Some(mismatch) = type_mismatch(schema, value) {
-        errors.push((at.to_string(), mismatch));
-        return;
-    }
-    if let Some(allowed) = schema["enum"].as_array()
-        && !allowed.contains(value)
-    {
-        let allowed: Vec<String> = allowed.iter().map(Value::to_string).collect();
-        let allowed = allowed.join(", ");
-        errors.push((
-            at.to_string(),
-            format!("expected one of {allowed}, got {value}"),
-        ));
-    }
-    if let (Some(min), Some(n)) = (schema["minimum"].as_f64(), value.as_f64())
-        && n < min
-    {
-        errors.push((
-            at.to_string(),
-            format!("{value} is below the minimum {min}"),
-        ));
-    }
-    if let (Some(items), Some(array)) = (schema.get("items"), value.as_array()) {
-        for (i, item) in array.iter().enumerate() {
-            check_value(root, items, item, &format!("{path}[{i}]"), errors);
-        }
-    }
-    if let Some(object) = value.as_object() {
-        check_object(root, schema, object, path, errors);
-    }
-    if let (Some(cond), Some(then)) = (schema.get("if"), schema.get("then")) {
-        let mut probe = Vec::new();
-        check_value(root, cond, value, path, &mut probe);
-        if probe.is_empty() {
-            check_value(root, then, value, path, errors);
-        }
-    }
-}
-
-/// Required, declared and (when `additionalProperties` is false) unknown keys.
-fn check_object(
-    root: &Value,
-    schema: &Value,
-    object: &Map<String, Value>,
-    path: &str,
-    errors: &mut Vec<(String, String)>,
-) {
-    let at = |key: &str| {
-        if path.is_empty() {
-            key.to_string()
-        } else {
-            format!("{path}.{key}")
-        }
-    };
-    let required = schema["required"].as_array().into_iter().flatten();
-    for key in required.filter_map(Value::as_str) {
-        if !object.contains_key(key) {
-            errors.push((at(key), "missing".to_string()));
-        }
-    }
-    let properties = schema["properties"].as_object();
-    for (key, item) in object {
-        match properties.and_then(|p| p.get(key)) {
-            Some(sub) => check_value(root, sub, item, &at(key), errors),
-            None if schema["additionalProperties"] == false => {
-                let known: Vec<&str> = properties
-                    .into_iter()
-                    .flat_map(|p| p.keys())
-                    .map(String::as_str)
-                    .collect();
-                errors.push((
-                    at(key),
-                    format!("unknown key, expected one of {}", known.join(", ")),
-                ));
-            }
-            None => {}
-        }
-    }
-}
-
-/// `expected <types>, got <type>` when `value` has none of the schema's types.
-fn type_mismatch(schema: &Value, value: &Value) -> Option<String> {
-    let types: Vec<&str> = match &schema["type"] {
-        Value::String(t) => vec![t],
-        Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
-        _ => return None,
-    };
-    let actual = type_of(value);
-    let fits = |t: &&str| *t == actual || (*t == "number" && value.is_number());
-    (!types.iter().any(fits)).then(|| format!("expected {}, got {actual}", types.join(" or ")))
-}
-
-/// JSON Schema type name of `value`.
-fn type_of(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(n) if n.is_f64() => "number",
-        Value::Number(_) => "integer",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
 }
 
 /// Repo, session id and dir from `--session` or the cwd (SPEC §3), dir created if absent.
@@ -780,12 +750,12 @@ mod tests {
             (
                 Stage::Progress,
                 |v| v["phases"]["SHIP"] = json!("done"),
-                "phases.SHIP: unknown key",
+                "phases.SHIP: unknown field `SHIP`",
             ),
             (
                 Stage::Scout,
                 |v| v["premise"]["need"] = json!({"verdict": "sound"}),
-                "premise.need.outcome: missing; premise.need.evidence: missing; premise.need.consumer: missing",
+                "premise.need.outcome: missing",
             ),
             (
                 Stage::Guard,
@@ -795,17 +765,17 @@ mod tests {
             (
                 Stage::Plan,
                 |v| v["complexity"] = json!("tiny"),
-                "complexity: expected one of",
+                "complexity: unknown variant `tiny`",
             ),
             (
                 Stage::Build,
                 |v| v["summary"] = json!(3),
-                "summary: expected string, got integer",
+                "summary: invalid type: integer `3`, expected a string",
             ),
             (
                 Stage::Check,
                 |v| v["verdict"] = json!("PASS (medium tier)"),
-                "verdict: expected one of",
+                "verdict: unknown variant `PASS (medium tier)`",
             ),
         ];
         for (stage, break_it, expected) in cases {
@@ -821,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn every_failure_is_listed_in_one_error() {
+    fn only_the_first_of_several_broken_fields_is_reported() {
         // Arrange
         let mut input = minimal(Stage::Scout);
         input["conventions"] = json!("x");
@@ -831,11 +801,11 @@ mod tests {
         // Act
         let err = join_errors(&validate(Stage::Scout, &input).unwrap_err());
 
-        // Assert
+        // Assert: `conventions` sorts first among the broken fields; deserializing
+        // stops there, so `premise.now` and `premise.need.evidence` never surface.
         assert_eq!(
             err,
-            "conventions: expected array, got string; premise.now: missing; \
-             premise.need.evidence: expected array, got string"
+            "conventions: invalid type: string \"x\", expected a sequence"
         );
     }
 
@@ -851,7 +821,7 @@ mod tests {
 
         // Assert
         assert!(
-            err.starts_with("steps[0]: expected string, got object"),
+            err.starts_with("steps[0]: invalid type: map, expected a string"),
             "{err}"
         );
         for key in PLAN_FULL_KEYS.iter().filter(|k| **k != "steps") {
@@ -902,10 +872,13 @@ mod tests {
     #[test]
     fn non_object_body_is_invalid() {
         // Arrange / Act
-        let err = join_errors(&validate(Stage::Progress, &json!([1])).unwrap_err());
+        let err = join_errors(&validate(Stage::Progress, &json!(1)).unwrap_err());
 
         // Assert
-        assert_eq!(err, "top level: expected object, got array");
+        assert_eq!(
+            err,
+            "top level: invalid type: integer `1`, expected struct Progress"
+        );
     }
 
     #[test]
@@ -969,7 +942,7 @@ mod tests {
             let text = schema(*stage).to_string();
 
             // Assert
-            for key in [r#""title""#, r#""format""#, ":true"] {
+            for key in [r#""title""#, r#""format""#, r#""default""#, ":true"] {
                 assert!(!text.contains(key), "{}: {key}", stage.name());
             }
         }

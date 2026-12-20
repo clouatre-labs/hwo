@@ -86,7 +86,7 @@ Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
 | `hwo handoff check <stage>` | validates the file in place (agent wrote it directly); logs one decision row (§4) |
 | `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts: one description per field, the schema `write` and `check` validate against |
 
-Validation is tolerant: required fields are type-checked against the stage schema, other fields pass through unchecked; the `invalid` hint lists every failing field by full path (`premise.need.consumer: missing; steps[0]: expected string, got object`), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
+Validation is tolerant: required fields are type-checked against the stage schema, other fields pass through unchecked; the `invalid` hint names the first failing field by full path (`premise.need.consumer: missing`; deserialization stops there, except the plan's medium/complex tier, which still lists every missing key at once), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
 
 | Stage | File | Required |
 |---|---|---|
@@ -167,6 +167,7 @@ Gate logic is pure functions (`propose`, `questions`, `decide`) tested without n
 | clap | 4.6 (derive) | CLI; "did you mean" suggestions help LLMs |
 | serde | 1.0.230 | types |
 | serde_json | 1.0.157 | I/O |
+| serde_path_to_error | 0.1.20 | `handoff` validation errors by path |
 | schemars | 1.2.3 (JSON Schema 2020-12) | `handoff schema` |
 | ureq | 3.6 (json; default rustls with aws-lc-rs + gzip) | blocking HTTPS, same as furet |
 | base64 | 0.23 | image data URLs |
@@ -175,7 +176,7 @@ Gate logic is pure functions (`propose`, `questions`, `decide`) tested without n
 
 Dev: `assert_cmd` 2.2, `tempfile` 3.27 (integration tests on a temp git repo).
 
-Rejected: anyhow (its one call site formatted an I/O error; `std::io::Result` with the path in the message suffices), tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; no locks needed), thiserror (no library), jsonschema (serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
+Rejected: anyhow (its one call site formatted an I/O error; `std::io::Result` with the path in the message suffices), tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; no locks needed), thiserror (no library), jsonschema (~52 transitive crates and frequent breaking 0.x releases; serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
 
 Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance files, REUSE, commitlint, markdownlint), then copy the Rust pieces from furet (`rust-toolchain.toml`, `deny.toml`, CI and release workflows).
 

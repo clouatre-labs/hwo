@@ -134,7 +134,7 @@ fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
     assert_eq!(
         err["hint"],
         format!(
-            "summary: expected string, got integer; fix it and rerun `hwo handoff write build --session {ID}`"
+            "summary: invalid type: integer `3`, expected a string; fix it and rerun `hwo handoff write build --session {ID}`"
         )
     );
     assert!(!dir.join("03-build.json").exists());
@@ -173,7 +173,7 @@ fn write_non_json_body_logs_a_failed_row_without_fields() {
 }
 
 #[test]
-fn check_invalid_file_hint_names_the_file_and_every_field() {
+fn check_invalid_file_hint_names_the_file_and_the_first_field() {
     // Arrange
     let (repo, logs, dir) = repo();
     let path = dir.join("01b-research-guard.json");
@@ -196,10 +196,10 @@ fn check_invalid_file_hint_names_the_file_and_every_field() {
     assert_eq!(output.status.code(), Some(2));
     let hint = stderr_json(&output)["hint"].as_str().unwrap().to_string();
     assert!(hint.contains("01b-research-guard.json: "), "{hint}");
+    // `issue_risk` sorts before `risk_analysis`; deserializing stops at its
+    // missing field, so `risk_analysis`'s own error never surfaces.
     assert!(
-        hint.contains(
-            "issue_risk.outcome_alternative: missing; risk_analysis: expected array, got object"
-        ),
+        hint.contains("issue_risk.outcome_alternative: missing"),
         "{hint}"
     );
     assert!(hint.ends_with(&format!("--session {ID}`")), "{hint}");
@@ -210,10 +210,7 @@ fn check_invalid_file_hint_names_the_file_and_every_field() {
     assert_eq!(rows[0]["ok"], false);
     assert_eq!(
         fields(&rows[0]),
-        vec![
-            "issue_risk.outcome_alternative".to_string(),
-            "risk_analysis".to_string(),
-        ]
+        vec!["issue_risk.outcome_alternative".to_string()]
     );
 }
 
@@ -374,9 +371,7 @@ fn check_with_an_unusable_log_dir_leaves_output_unchanged() {
     assert!(output.stdout.is_empty());
     let hint = stderr_json(&output)["hint"].as_str().unwrap().to_string();
     assert!(
-        hint.contains(
-            "issue_risk.outcome_alternative: missing; risk_analysis: expected array, got object"
-        ),
+        hint.contains("issue_risk.outcome_alternative: missing"),
         "{hint}"
     );
 }
