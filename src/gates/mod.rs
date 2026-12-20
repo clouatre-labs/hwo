@@ -30,12 +30,16 @@ enum Gate {
         after_help = "Example: hwo gate tier --proposed medium --files 3 --lines 40 --issue 7"
     )]
     Tier(tier::Args),
+    /// Check the plan's external facts against the issue snapshots, with one Clef call
+    #[command(after_help = "Example: hwo gate plan --issue 10")]
+    Plan(plan::Args),
 }
 
 /// Runs one `hwo gate`.
 pub fn run(args: Args) -> Outcome {
     match args.gate {
         Gate::Tier(args) => tier::run(&args),
+        Gate::Plan(args) => plan::run(&args),
     }
 }
 

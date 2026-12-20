@@ -180,7 +180,7 @@ pub fn skip(proposed: Tier, rows: &[Value]) -> bool {
 }
 
 /// `issue` log value: one number, several joined by commas, none null.
-fn issue_field(issues: &[u64]) -> Value {
+pub(super) fn issue_field(issues: &[u64]) -> Value {
     match issues {
         [] => Value::Null,
         [one] => json!(one),
@@ -194,7 +194,7 @@ fn issue_field(issues: &[u64]) -> Value {
 }
 
 /// `#N title` and body of each snapshot; a missing snapshot exits 2.
-fn issue_text(dir: &Path, issues: &[u64]) -> Result<String, Outcome> {
+pub(super) fn issue_text(dir: &Path, issues: &[u64]) -> Result<String, Outcome> {
     issues
         .iter()
         .map(|n| {

@@ -18,6 +18,7 @@ cargo install hwo
 hwo session new --issue 3                                 # worktree + session dir
 hwo handoff check plan                                    # validate a handoff file
 hwo gate tier --proposed simple --files 2 --lines 40      # Clef decision gate
+hwo gate plan --issue 3                                   # plan external facts vs issue
 hwo judge question.json                                   # raw Clef passthrough
 ```
 
