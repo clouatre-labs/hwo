@@ -1,4 +1,4 @@
-# Release: publish the crate to crates.io and create the GitHub Release.
+# Release: create the GitHub Release, then publish the crate to crates.io (irreversible, so last).
 # KISS: single crate, one tag-driven workflow. Version bumps
 # are ordinary PRs to Cargo.toml; a signed tag on main triggers this file.
 name: Release
@@ -122,14 +122,6 @@ jobs:
           fi
           echo "Version verified: $TOML"
 
-      - name: Publish to crates.io (trusted publishing)
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        id: auth
-      - name: cargo publish
-        run: cargo publish
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-
       - name: Download built binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -147,6 +139,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+
+      - name: Publish to crates.io (trusted publishing)
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: cargo publish
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   update-homebrew:
     name: Update Homebrew Formula
