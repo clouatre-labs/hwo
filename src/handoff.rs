@@ -358,8 +358,7 @@ pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, Strin
     }
 }
 
-/// `path: reason` for each failing field, joined by `; `, the stderr text `validate`
-/// produced before it returned structured pairs.
+/// `path: reason` for each failing field, joined by `; `: the stderr error text.
 fn join_errors(errors: &[(String, String)]) -> String {
     errors
         .iter()
@@ -601,13 +600,15 @@ fn write(stage: Stage, session: Option<u64>) -> Outcome {
     }
     let value: Value = match serde_json::from_str(&input) {
         Ok(value) => value,
-        Err(e) => return invalid(stage, "write", id, &format!("stdin is not JSON: {e}")),
+        Err(e) => {
+            log_handoff(&repo, stage, id, false, &[]);
+            return invalid(stage, "write", id, &format!("stdin is not JSON: {e}"));
+        }
     };
     let valid = match validate(stage, &value) {
         Ok(valid) => valid,
         Err(errors) => {
-            let fields: Vec<String> = errors.iter().map(|(path, _)| path.clone()).collect();
-            log_handoff(&repo, stage, id, false, &fields);
+            log_handoff(&repo, stage, id, false, &paths(&errors));
             return invalid(stage, "write", id, &join_errors(&errors));
         }
     };
@@ -640,13 +641,7 @@ fn check(stage: Stage, session: Option<u64>) -> Outcome {
             missing(&path, stage)
         }
         Err((outcome, fields)) => {
-            if matches!(
-                outcome,
-                Outcome::Fail {
-                    code: Code::Invalid,
-                    ..
-                }
-            ) {
+            if let Some(fields) = fields {
                 log_handoff(&repo, stage, id, false, &fields);
             }
             outcome
@@ -661,10 +656,10 @@ pub fn read(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Outcome>
 }
 
 /// `read`'s and `check`'s shared file read, parse and validate: the value, or the
-/// `check`-invalid `Outcome` alongside the failing field paths (empty for a file that
-/// is unreadable or not even JSON). Only `check` logs; an unreadable file is an
-/// environment failure, so its `Outcome` carries no fields for `check` to log.
-fn validated(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, (Outcome, Vec<String>)> {
+/// `check`-invalid `Outcome` alongside the failing field paths to log (empty for a
+/// file that is not JSON; `None` for an unreadable file, an environment failure).
+type Failure = (Outcome, Option<Vec<String>>);
+fn validated(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Failure> {
     let path = dir.join(stage.file());
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -672,21 +667,23 @@ fn validated(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, (Outcom
         Err(e) => {
             let error = format!("cannot read {}: {e}", path.display());
             let hint = "check permissions on the session dir";
-            return Err((Outcome::fail(Code::Unavailable, error, hint), Vec::new()));
+            return Err((Outcome::fail(Code::Unavailable, error, hint), None));
         }
     };
     let (reason, fields) = match serde_json::from_str(&text) {
         Ok(value) => match validate(stage, &value) {
             Ok(_) => return Ok(Some(value)),
-            Err(errors) => {
-                let fields = errors.iter().map(|(path, _)| path.clone()).collect();
-                (join_errors(&errors), fields)
-            }
+            Err(errors) => (join_errors(&errors), paths(&errors)),
         },
         Err(e) => (format!("file is not JSON: {e}"), Vec::new()),
     };
     let reason = format!("{}: {reason}", path.display());
-    Err((invalid(stage, "check", id, &reason), fields))
+    Err((invalid(stage, "check", id, &reason), Some(fields)))
+}
+
+/// The failing field paths of `validate`'s errors, in order.
+fn paths(errors: &[(String, String)]) -> Vec<String> {
+    errors.iter().map(|(path, _)| path.clone()).collect()
 }
 
 /// A required `stage` handoff absent at `path`: exit 2 with a re-spawn hint.

@@ -148,6 +148,31 @@ fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
 }
 
 #[test]
+fn write_non_json_body_logs_a_failed_row_without_fields() {
+    // Arrange
+    let (repo, logs, dir) = repo();
+
+    // Act
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "write", "build", "--session", ID],
+    )
+    .write_stdin("{\"summary\": ")
+    .output()
+    .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.join("03-build.json").exists());
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["handoff"], "build");
+    assert_eq!(rows[0]["ok"], false);
+    assert!(fields(&rows[0]).is_empty());
+}
+
+#[test]
 fn check_invalid_file_hint_names_the_file_and_every_field() {
     // Arrange
     let (repo, logs, dir) = repo();
