@@ -96,7 +96,9 @@ fn excerpt(root: &Path, anchor: &str) -> Result<Option<String>, &'static str> {
         return Ok(None);
     };
     let first = start.saturating_sub(CONTEXT).max(1);
-    let last = (end + CONTEXT).min(first + MAX_LINES - 1);
+    let last = end
+        .saturating_add(CONTEXT)
+        .min(first.saturating_add(MAX_LINES - 1));
     let lines: Vec<String> = (text.lines().enumerate())
         .map(|(i, line)| (i + 1, line))
         .filter(|(n, _)| (first..=last).contains(n))
@@ -412,6 +414,23 @@ mod tests {
         );
         assert_eq!(excerpt(&root, "./f.rs:1"), excerpt(&root, "f.rs:1"));
         assert_eq!(excerpt(&root, "gone.rs:1"), Ok(None));
+    }
+
+    #[test]
+    fn excerpt_saturates_line_numbers_near_usize_max() {
+        // Arrange
+        let dir = tempfile::TempDir::new().unwrap();
+        fs::write(dir.path().join("f.rs"), "l1\n").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let max = usize::MAX;
+
+        // Act
+        let single = excerpt(&root, &format!("f.rs:{max}"));
+        let range = excerpt(&root, &format!("f.rs:{}-{max}", max - 1));
+
+        // Assert
+        assert_eq!(single, Ok(Some(String::new())));
+        assert_eq!(range, Ok(Some(String::new())));
     }
 
     #[test]
