@@ -326,9 +326,9 @@ fn fetch(repo: &Repo, base: &str) -> Result<(), Outcome> {
     }
 }
 
-/// Claims the first free id from now by creating its `.git/hwo/<id>` dir atomically,
-/// then creates its branch and worktree. A failed add removes the worktree, branch,
-/// and claimed dir it may have left.
+/// Claims the first free id from now (no worktree, no branch) by creating its
+/// `.git/hwo/<id>` dir atomically, then creates its branch and worktree. A failed
+/// add removes the worktree, branch, and claimed dir it may have left.
 fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
     let first = unix_now();
     let parent = repo.common.join("hwo");
@@ -337,8 +337,14 @@ fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
     }
     for id in first..first + MAX_IDS {
         let s = repo.session(id);
-        if s.worktree.exists() {
-            continue;
+        let branch_ref = format!("refs/heads/{}", s.branch);
+        if s.worktree.exists()
+            || git_ok(
+                &repo.root,
+                &["show-ref", "--verify", "--quiet", &branch_ref],
+            )?
+        {
+            continue; // id taken by a worktree or a stale branch
         }
         match fs::create_dir(&s.dir) {
             Ok(()) => {}

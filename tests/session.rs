@@ -170,6 +170,32 @@ fn new_skips_ids_already_taken_in_the_same_second() {
 }
 
 #[test]
+fn new_skips_ids_whose_branch_already_exists() {
+    // Arrange
+    let fx = Fixture::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let stale: Vec<u64> = (now..now + 8).collect();
+    for id in &stale {
+        fx.git(&fx.repo, &["branch", &format!("feat/session-{id}"), "HEAD"]);
+    }
+
+    // Act
+    let out = fx.hwo(&["new"]);
+
+    // Assert
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let id: u64 = id(&stdout_json(&out)).parse().unwrap();
+    assert!(!stale.contains(&id), "reused stale branch id {id}");
+}
+
+#[test]
 fn failed_worktree_add_removes_the_claimed_session_dir() {
     // Arrange: a post-checkout hook that fails makes `git worktree add` fail
     // after the session dir was already claimed.
