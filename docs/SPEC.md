@@ -33,7 +33,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   |---|---|---|
   | 0 | ok / proceed | continue |
   | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty or unmerged) | read `decision` or `error`, follow the skill rule |
-  | 2 | invalid input: bad flags (clap default), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body | fix per `hint` (missing handoff: re-spawn its author), rerun |
+  | 2 | invalid input: bad flags (clap default), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
   | 3 | environment unavailable: `git` or `gh` missing or failing; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
 - Gates never exit 3 for model problems, missing credentials included: they apply their own fallback rule and report `"fallback": true` with exit 0 or 1, as the skill does today. They exit 3 only when git is unavailable.
@@ -96,10 +96,12 @@ Each gate reads the session's handoffs, builds one Clef request from a fixed tem
 | Command | Inputs | Decisions (exit) |
 |---|---|---|
 | `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); streak skip computed from the log |
-| `hwo gate premise` | scout (+ guard) | `proceed`/`soften` (0), `stop` (1) |
+| `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1); fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-*.png` | `pass` (0), `defect` (1) with the flagged pages; one request per image |
 | `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
+
+Every gate takes `--model` (> `HWO_MODEL` > `clef-2`); an unknown model exits 2 with a hint before any gate work, the only model problem that is not a fallback.
 
 Templates, thresholds and trigger patterns are Rust constants ported verbatim from `gates.md` and `x-gate-rules`, versioned by `WORDING_VERSION` (logged, as in furet). hwo becomes their single source; `x-gate-rules` is deleted from the skill.
 
