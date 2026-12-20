@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
+
+use assert_cmd::Command;
+use serde_json::Value;
+
+const BODY: &str =
+    r#"{"state":{"n":4},"questions":{"even":{"type":"noul","instructions":"Is n even?"}}}"#;
+
+/// `hwo judge` with Cloudflare credentials removed.
+fn judge_offline() -> Command {
+    let mut cmd = Command::cargo_bin("hwo").unwrap();
+    cmd.arg("judge")
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env_remove("HWO_MODEL");
+    cmd
+}
+
+fn json_line(bytes: &[u8]) -> Value {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn missing_credentials_print_fallback_and_exit_three() {
+    // Arrange / Act
+    let output = judge_offline().arg("-").write_stdin(BODY).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    let body = json_line(&output.stdout);
+    assert_eq!(body["fallback"], true);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("CLOUDFLARE_API_TOKEN")
+    );
+}
+
+#[test]
+fn malformed_body_exits_two_with_hint() {
+    // Arrange
+    let body = r#"{"state":{},"questions":{"pick":{"type":"choice","instructions":"Which?"}}}"#;
+
+    // Act
+    let output = judge_offline().write_stdin(body).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err = json_line(&output.stderr);
+    assert!(
+        err["hint"]
+            .as_str()
+            .unwrap()
+            .contains("add criteria mapping")
+    );
+}
+
+#[test]
+fn too_many_images_exit_two_before_any_request() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("a.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let mut cmd = judge_offline();
+    cmd.args(["-", "--model", "clef"]);
+    for _ in 0..5 {
+        cmd.arg("--image").arg(&png);
+    }
+
+    // Act
+    let output = cmd.write_stdin(BODY).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err = json_line(&output.stderr);
+    assert!(err["error"].as_str().unwrap().contains("at most 4 images"));
+}
+
+/// Live: needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+#[test]
+#[ignore = "live Cloudflare call"]
+fn live_judge_reads_file_and_stdin() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("q.json");
+    std::fs::write(&file, BODY).unwrap();
+
+    for (arg, stdin) in [(file.to_str().unwrap(), ""), ("-", BODY)] {
+        // Act
+        let output = Command::cargo_bin("hwo")
+            .unwrap()
+            .args(["judge", arg])
+            .write_stdin(stdin)
+            .output()
+            .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(0));
+        let body = json_line(&output.stdout);
+        assert!(body["answers"]["even"].is_object(), "{body}");
+        assert!(body["model"].is_string() && body["normalized"].is_array());
+        assert!(body.get("usage").is_some());
+    }
+}

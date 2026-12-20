@@ -100,8 +100,7 @@ enum Noun {
     #[command(after_help = "Example: hwo gate tier --proposed simple --files 2 --lines 40")]
     Gate(Stub),
     /// Raw Clef passthrough (e.g. `hwo judge question.json`)
-    #[command(after_help = "Example: hwo judge question.json")]
-    Judge(Stub),
+    Judge(clef::JudgeArgs),
 }
 
 /// Placeholder arguments until the noun is implemented.
@@ -135,6 +134,7 @@ fn main() -> ExitCode {
     let outcome = match Cli::parse().noun {
         Noun::Session(args) => session::run(args),
         Noun::Handoff(args) => handoff::run(args),
+        Noun::Judge(args) => clef::judge(&args),
         noun => not_implemented(noun.name()),
     };
     outcome.emit()
