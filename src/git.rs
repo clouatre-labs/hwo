@@ -2,3 +2,54 @@
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
 //! `std::process::Command` wrappers for git and gh (SPEC §6).
+//!
+//! A missing or failing binary is an environment problem: exit 3 (SPEC §3).
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use crate::{Code, Outcome};
+
+fn exec(dir: &Path, program: &str, args: &[&str]) -> Result<Output, Outcome> {
+    Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| Outcome::Fail {
+            code: Code::Unavailable,
+            error: format!("cannot run {program} in {}: {e}", dir.display()),
+            hint: format!("install {program}, put it on PATH and run hwo inside a git repository"),
+        })
+}
+
+/// Runs `program args` in `dir` and returns its trimmed stdout; a non-zero exit fails with exit 3.
+pub fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, Outcome> {
+    let out = exec(dir, program, args)?;
+    let command = format!("{program} {}", args.join(" "));
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    Err(Outcome::Fail {
+        code: Code::Unavailable,
+        error: format!(
+            "`{command}` failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        hint: format!("make `{command}` succeed in {}, then rerun", dir.display()),
+    })
+}
+
+/// Runs git and returns its trimmed stdout.
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, Outcome> {
+    run(dir, "git", args)
+}
+
+/// Runs git for its exit status only (e.g. `show-ref --quiet`).
+pub fn git_ok(dir: &Path, args: &[&str]) -> Result<bool, Outcome> {
+    Ok(exec(dir, "git", args)?.status.success())
+}
+
+/// Runs gh and returns its trimmed stdout.
+pub fn gh(dir: &Path, args: &[&str]) -> Result<String, Outcome> {
+    run(dir, "gh", args)
+}
