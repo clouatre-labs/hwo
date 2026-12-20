@@ -4,7 +4,8 @@
 //! `hwo session`: new, resume, list, clean (SPEC §5).
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,34 +30,40 @@ enum Verb {
     #[command(after_help = "Example: hwo session new --base main --issue 3")]
     New {
         /// Branch to start from (fetched from origin)
-        #[arg(long, default_value = "main")]
+        #[arg(long, default_value = "main", value_parser = branch_name)]
         base: String,
         /// Issue to snapshot into issue-<N>.json (repeatable)
         #[arg(long = "issue")]
         issues: Vec<u64>,
     },
     /// Reattach a session's worktree and branch as-is, never resetting
-    #[command(after_help = "Example: hwo session resume 1766170000")]
+    #[command(after_help = "Example: hwo session resume --session 1766170000")]
     Resume {
         /// Session id; inferred when the cwd is inside .worktrees/<id>
         id: Option<u64>,
+        /// Session id (same as the positional form)
+        #[arg(long, conflicts_with = "id")]
+        session: Option<u64>,
     },
     /// List sessions with worktree presence, branch, phase and pr_url
     #[command(after_help = "Example: hwo session list")]
     List,
     /// Remove a session's worktree and branch
-    #[command(after_help = "Example: hwo session clean 1766170000 --purge")]
+    #[command(after_help = "Example: hwo session clean --session 1766170000 --purge")]
     Clean {
         /// Session id; inferred when the cwd is inside .worktrees/<id>
         id: Option<u64>,
-        /// Remove even when the worktree is dirty or the branch unmerged
+        /// Session id (same as the positional form)
+        #[arg(long, conflicts_with = "id")]
+        session: Option<u64>,
+        /// Remove even when the worktree is dirty, broken or unmerged
         #[arg(long)]
         force: bool,
         /// Also delete the session dir
         #[arg(long)]
         purge: bool,
-        /// Branch the session merges into
-        #[arg(long, default_value = "main")]
+        /// Branch the session merges into; never deleted
+        #[arg(long, default_value = "main", value_parser = branch_name)]
         base: String,
     },
 }
@@ -65,16 +72,27 @@ enum Verb {
 pub fn run(args: Args) -> Outcome {
     let result = match args.verb {
         Verb::New { base, issues } => new(&base, &issues),
-        Verb::Resume { id } => resume(id),
+        Verb::Resume { id, session } => resume(id.or(session)),
         Verb::List => list(),
         Verb::Clean {
             id,
+            session,
             force,
             purge,
             base,
-        } => clean(id, force, purge, &base),
+        } => clean(id.or(session), force, purge, &base),
     };
     result.map_or_else(|fail| fail, |report| Outcome::Report(Code::Ok, report))
+}
+
+/// Rejects a `--base` that git would read as an option (`--upload-pack=...`).
+fn branch_name(value: &str) -> Result<String, String> {
+    if value.is_empty() || value.starts_with('-') {
+        return Err(
+            "a branch name cannot be empty or start with '-'; pass e.g. `--base main`".into(),
+        );
+    }
+    Ok(value.to_string())
 }
 
 /// The repository: main worktree root and git common dir.
@@ -93,16 +111,43 @@ pub struct Session {
 }
 
 impl Repo {
-    /// Finds the repository containing the cwd.
+    /// Finds the repository containing the cwd; the root is the main worktree's top level.
     pub fn discover() -> Result<Repo, Outcome> {
-        let common = git(
-            &cwd()?,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        let common = canonical(PathBuf::from(common));
-        let root = common
-            .parent()
-            .map_or_else(|| common.clone(), Path::to_path_buf);
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+        ];
+        let out = git(&cwd()?, &args).map_err(|e| {
+            rehint(
+                e,
+                "install git 2.31+ on PATH and cd into a git checkout (not a bare repository), then rerun"
+                    .into(),
+            )
+        })?;
+        let paths: Vec<PathBuf> = out.lines().map(|l| canonical(l.into())).collect();
+        let [git_dir, common, top] = <[PathBuf; 3]>::try_from(paths).map_err(|_| {
+            fail(
+                Code::Unavailable,
+                format!("unexpected `git rev-parse` output: {out}"),
+                "upgrade git to 2.31 or later, then rerun".into(),
+            )
+        })?;
+        // In a linked worktree: core.worktree (submodules) names the main one, else parent of .git.
+        let root = if git_dir == common {
+            top
+        } else {
+            git(&common, &["rev-parse", "--show-toplevel"]).map_or_else(
+                |_| {
+                    common
+                        .parent()
+                        .map_or_else(|| common.clone(), Path::to_path_buf)
+                },
+                |top| canonical(top.into()),
+            )
+        };
         Ok(Repo { root, common })
     }
 
@@ -151,13 +196,18 @@ impl Session {
             .collect()
     }
 
+    /// The worktree exists and git can read it (its admin dir is intact).
     fn attached(&self) -> bool {
         self.worktree.join(".git").exists()
+            && matches!(
+                git_ok(&self.worktree, &["rev-parse", "--git-dir"]),
+                Ok(true)
+            )
     }
 
-    /// Branch checked out in the worktree, else the surviving placeholder branch.
-    fn current_branch(&self, repo: &Repo) -> Result<Option<String>, Outcome> {
-        if self.attached() {
+    /// Branch checked out in the worktree (None when detached), else the surviving placeholder.
+    fn current_branch(&self, repo: &Repo, attached: bool) -> Result<Option<String>, Outcome> {
+        if attached {
             let branch = git(&self.worktree, &["branch", "--show-current"])?;
             return Ok(Some(branch).filter(|b| !b.is_empty()));
         }
@@ -167,9 +217,9 @@ impl Session {
 
     fn report(&self, repo: &Repo, issues: &[u64]) -> Result<Value, Outcome> {
         Ok(json!({
-            "session": self.id,
+            "session": self.id.to_string(),
             "worktree": self.worktree.display().to_string(),
-            "branch": self.current_branch(repo)?,
+            "branch": self.current_branch(repo, self.attached())?,
             "dir": self.dir.display().to_string(),
             "issues": issues,
         }))
@@ -191,13 +241,14 @@ pub fn resolve(id: Option<u64>) -> Result<(Repo, Session), Outcome> {
         format!("known sessions: {listed}; pass one of them or run `hwo session list`")
     };
     let Some(id) = id.or_else(|| infer_id(&canonical(cwd().ok()?), &repo.root)) else {
-        return Err(invalid(
+        return Err(fail(
+            Code::Invalid,
             "no session id given and the cwd is not inside .worktrees/<id>".to_string(),
             hint,
         ));
     };
     if !known.contains(&id) {
-        return Err(invalid(format!("unknown session {id}"), hint));
+        return Err(fail(Code::Invalid, format!("unknown session {id}"), hint));
     }
     let session = repo.session(id);
     Ok((repo, session))
@@ -209,22 +260,25 @@ fn infer_id(cwd: &Path, root: &Path) -> Option<u64> {
     rest.components().next()?.as_os_str().to_str()?.parse().ok()
 }
 
-/// Current phase: the first phase of `00-progress.json` not marked `done`.
+/// Current phase: the first phase of `00-progress.json` not marked `done` or `skipped`.
 fn phase(progress: &Value) -> Value {
     if !progress["phases"].is_object() {
         return Value::Null;
     }
     let pending = PHASES
         .iter()
-        .find(|p| progress["phases"][**p] != "done")
+        .find(|p| !matches!(progress["phases"][**p].as_str(), Some("done" | "skipped")))
         .unwrap_or(&"COMPLETE");
     json!(pending)
 }
 
+/// Ids tried per `new` before giving up, so a persistent failure cannot loop.
+const MAX_IDS: u64 = 32;
+
 fn new(base: &str, issues: &[u64]) -> Result<Value, Outcome> {
     let repo = Repo::discover()?;
     git(&repo.root, &["worktree", "prune"])?;
-    git(&repo.root, &["fetch", "origin", base, "--prune"])?;
+    fetch(&repo, base)?;
     // Snapshot before any worktree exists so a gh failure leaves nothing behind.
     let snapshots = issues
         .iter()
@@ -237,27 +291,8 @@ fn new(base: &str, issues: &[u64]) -> Result<Value, Outcome> {
             .map(|body| (n, body))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let taken = |s: &Session| -> Result<bool, Outcome> {
-        Ok(s.worktree.exists() || s.dir.exists() || repo.branch_exists(&s.branch)?)
-    };
-    let start = format!("origin/{base}");
-    let mut id = unix_now();
-    let session = loop {
-        let s = repo.session(id);
-        if !taken(&s)? {
-            let path = s.worktree.display().to_string();
-            match git(
-                &repo.root,
-                &["worktree", "add", "-b", &s.branch, &path, &start],
-            ) {
-                Ok(_) => break s,
-                // Lost a race to a concurrent `new`: take the next id.
-                Err(_) if taken(&s)? => {}
-                Err(fail) => return Err(fail),
-            }
-        }
-        id += 1;
-    };
+    let session = add_worktree(&repo, &format!("origin/{base}"))?;
+    exclude_worktrees(&repo)?;
     fs::create_dir_all(&session.dir).map_err(|e| io_fail(&session.dir, &e))?;
     for (n, body) in snapshots {
         let path = session.dir.join(format!("issue-{n}.json"));
@@ -266,12 +301,74 @@ fn new(base: &str, issues: &[u64]) -> Result<Value, Outcome> {
     session.report(&repo, issues)
 }
 
+/// `git fetch origin <base>`; a ref-lock error from a concurrent `new` counts as fetched.
+fn fetch(repo: &Repo, base: &str) -> Result<(), Outcome> {
+    let tracking = format!("refs/remotes/origin/{base}");
+    match git(&repo.root, &["fetch", "origin", base]) {
+        Err(Outcome::Fail { error, .. })
+            if error.contains("cannot lock ref")
+                && git_ok(&repo.root, &["show-ref", "--verify", "--quiet", &tracking])? =>
+        {
+            Ok(())
+        }
+        other => other.map(drop),
+    }
+}
+
+/// Claims the first free id from now: creating its branch is the atomic claim, then
+/// `git worktree add`. A failed add removes the worktree and branch it may have left.
+fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
+    let first = unix_now();
+    for id in first..first + MAX_IDS {
+        let s = repo.session(id);
+        if s.worktree.exists() || s.dir.exists() || repo.branch_exists(&s.branch)? {
+            continue;
+        }
+        if let Err(e) = git(&repo.root, &["branch", "--no-track", &s.branch, start]) {
+            if repo.branch_exists(&s.branch)? {
+                continue; // a concurrent `new` claimed this id
+            }
+            return Err(e);
+        }
+        let path = s.worktree.display().to_string();
+        if let Err(e) = git(&repo.root, &["worktree", "add", &path, &s.branch]) {
+            // Best effort: the add may fail after checkout (e.g. a failing post-checkout hook).
+            let _ = git(&repo.root, &["worktree", "remove", "--force", &path]);
+            let _ = git(&repo.root, &["branch", "-D", &s.branch]);
+            let hint = format!(
+                "make {} a writable directory (or remove it), then rerun `hwo session new`",
+                repo.root.join(".worktrees").display()
+            );
+            return Err(rehint(e, hint));
+        }
+        return Ok(s);
+    }
+    Err(fail(
+        Code::Unavailable,
+        format!("session ids {first}..{} are all taken", first + MAX_IDS),
+        "remove stale sessions with `hwo session clean --session <id>`, then rerun".into(),
+    ))
+}
+
+/// Adds `.worktrees/` to `<git-common-dir>/info/exclude` unless an ignore rule covers it.
+fn exclude_worktrees(repo: &Repo) -> Result<(), Outcome> {
+    if git_ok(&repo.root, &["check-ignore", "-q", ".worktrees"])? {
+        return Ok(());
+    }
+    let path = repo.common.join("info").join("exclude");
+    fs::create_dir_all(repo.common.join("info"))
+        .and_then(|()| OpenOptions::new().create(true).append(true).open(&path))
+        .and_then(|mut f| f.write_all(b"\n.worktrees/\n"))
+        .map_err(|e| io_fail(&path, &e))
+}
+
 fn resume(id: Option<u64>) -> Result<Value, Outcome> {
     let (repo, s) = resolve(id)?;
     git(&repo.root, &["worktree", "prune"])?;
     if !s.attached() {
         if !repo.branch_exists(&s.branch)? {
-            return Err(invalid(
+            return Err(fail(
+                Code::Invalid,
                 format!(
                     "session {} has no worktree and no branch {}",
                     s.id, s.branch
@@ -293,16 +390,19 @@ fn list() -> Result<Value, Outcome> {
         .into_iter()
         .map(|id| {
             let s = repo.session(id);
-            let progress: Value = fs::read_to_string(s.dir.join("00-progress.json"))
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or(Value::Null);
+            let read = |name: &str| -> Value {
+                fs::read_to_string(s.dir.join(name))
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(Value::Null)
+            };
+            let attached = s.attached();
             Ok(json!({
-                "session": id,
-                "worktree": s.attached(),
-                "branch": s.current_branch(&repo)?,
-                "phase": phase(&progress),
-                "pr_url": progress["pr_url"],
+                "session": id.to_string(),
+                "worktree": attached,
+                "branch": s.current_branch(&repo, attached)?,
+                "phase": phase(&read("00-progress.json")),
+                "pr_url": read("04-validation.json")["pr_url"],
             }))
         })
         .collect::<Result<Vec<_>, Outcome>>()?;
@@ -312,21 +412,11 @@ fn list() -> Result<Value, Outcome> {
 fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value, Outcome> {
     let (repo, s) = resolve(id)?;
     let attached = s.attached();
-    let branch = s.current_branch(&repo)?;
-    let retry = format!("or rerun `hwo session clean {} --force`", s.id);
-    if !force && attached && !git(&s.worktree, &["status", "--porcelain"])?.is_empty() {
-        return Err(refused(
-            format!("worktree {} has uncommitted changes", s.worktree.display()),
-            format!("commit or stash them, {retry}"),
-        ));
-    }
-    if let Some(b) = branch.as_deref().filter(|_| !force)
-        && !merged(&repo, b, base)?
-    {
-        return Err(refused(
-            format!("branch {b} is not merged into origin/{base}"),
-            format!("merge its pull request first, {retry}"),
-        ));
+    // A leftover directory git cannot read (admin dir pruned or deleted).
+    let broken = !attached && s.worktree.exists();
+    let head = s.current_branch(&repo, attached)?;
+    if !force {
+        guard(&repo, &s, attached, head.as_deref(), base)?;
     }
     if attached {
         let path = s.worktree.display().to_string();
@@ -335,7 +425,11 @@ fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value,
             args.push("--force");
         }
         git(&repo.root, &args)?;
+    } else if broken {
+        fs::remove_dir_all(&s.worktree).map_err(|e| io_fail(&s.worktree, &e))?;
+        git(&repo.root, &["worktree", "prune"])?;
     }
+    let branch = head.filter(|b| b != base);
     if let Some(b) = &branch {
         git(&repo.root, &["branch", "-D", b])?;
     }
@@ -343,29 +437,98 @@ fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value,
         fs::remove_dir_all(&s.dir).map_err(|e| io_fail(&s.dir, &e))?;
     }
     Ok(json!({
-        "session": s.id,
-        "worktree_removed": attached,
+        "session": s.id.to_string(),
+        "worktree_removed": attached || broken,
         "branch_removed": branch,
         "purged": purge,
     }))
 }
 
-/// Merged when `origin/<base>` contains the branch, or (squash merges) gh reports a merged PR.
-fn merged(repo: &Repo, branch: &str, base: &str) -> Result<bool, Outcome> {
-    let origin = format!("origin/{base}");
-    if git_ok(
-        &repo.root,
-        &["merge-base", "--is-ancestor", branch, &origin],
-    )? {
+/// Refuses (exit 1) a clean that would lose work: a broken or dirty worktree, a detached
+/// HEAD no branch or `origin/<base>` contains, or an unmerged branch.
+fn guard(
+    repo: &Repo,
+    s: &Session,
+    attached: bool,
+    head: Option<&str>,
+    base: &str,
+) -> Result<(), Outcome> {
+    let retry = format!("or rerun `hwo session clean --session {} --force`", s.id);
+    let wt = s.worktree.display();
+    if !attached && s.worktree.exists() {
+        return Err(fail(
+            Code::Decision,
+            format!("{wt} is not a readable git worktree"),
+            format!("copy out any work from {wt}, {retry}"),
+        ));
+    }
+    if attached && !git(&s.worktree, &["status", "--porcelain"])?.is_empty() {
+        return Err(fail(
+            Code::Decision,
+            format!("worktree {wt} has uncommitted changes"),
+            format!("commit or stash them, {retry}"),
+        ));
+    }
+    let origin = format!("refs/remotes/origin/{base}");
+    if !git_ok(&repo.root, &["show-ref", "--verify", "--quiet", &origin])? {
+        return Err(fail(
+            Code::Invalid,
+            format!("origin/{base} does not exist"),
+            format!(
+                "pass the branch the session merges into, e.g. `--base main`, or run `git fetch origin {base}`"
+            ),
+        ));
+    }
+    match head {
+        None if attached => {
+            let refs = ["for-each-ref", "--contains", "HEAD", "refs/heads", &origin];
+            if git(&s.worktree, &refs)?.is_empty() {
+                return Err(fail(
+                    Code::Decision,
+                    format!(
+                        "detached HEAD in {wt} has commits no branch or origin/{base} contains"
+                    ),
+                    format!("keep them with `git -C {wt} switch -c <branch>`, {retry}"),
+                ));
+            }
+        }
+        Some(b) if b != base && !merged(repo, b, &origin, &retry)? => {
+            return Err(fail(
+                Code::Decision,
+                format!("branch {b} is not merged into origin/{base}"),
+                format!("merge its pull request first, {retry}"),
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Merged when `origin/<base>` contains the branch, or (squash merges) gh reports a
+/// merged PR whose head commit is the local branch tip.
+fn merged(repo: &Repo, branch: &str, origin: &str, retry: &str) -> Result<bool, Outcome> {
+    let local = format!("refs/heads/{branch}");
+    if git_ok(&repo.root, &["merge-base", "--is-ancestor", &local, origin])? {
         return Ok(true);
     }
-    let prs = gh(
-        &repo.root,
-        &[
-            "pr", "list", "--head", branch, "--state", "merged", "--json", "number",
-        ],
-    )?;
-    Ok(prs != "[]")
+    let tip = git(&repo.root, &["rev-parse", &local])?;
+    let args = [
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "merged",
+        "--json",
+        "headRefOid",
+    ];
+    let prs = gh(&repo.root, &args).map_err(|e| {
+        rehint(e, format!("`gh pr list` checks for a squash-merged PR of {branch}: run `gh auth status` and fix gh, {retry}"))
+    })?;
+    let prs: Value = serde_json::from_str(&prs).unwrap_or(Value::Null);
+    Ok(prs
+        .as_array()
+        .is_some_and(|prs| prs.iter().any(|pr| pr["headRefOid"] == tip.as_str())))
 }
 
 fn unix_now() -> u64 {
@@ -382,28 +545,24 @@ fn canonical(path: PathBuf) -> PathBuf {
     path.canonicalize().unwrap_or(path)
 }
 
-fn invalid(error: String, hint: String) -> Outcome {
-    Outcome::Fail {
-        code: Code::Invalid,
-        error,
-        hint,
-    }
+fn fail(code: Code, error: String, hint: String) -> Outcome {
+    Outcome::Fail { code, error, hint }
 }
 
-fn refused(error: String, hint: String) -> Outcome {
-    Outcome::Fail {
-        code: Code::Decision,
-        error,
-        hint,
+/// Replaces the generic hint of a failed git or gh call with the exact fix.
+fn rehint(outcome: Outcome, hint: String) -> Outcome {
+    match outcome {
+        Outcome::Fail { code, error, .. } => fail(code, error, hint),
+        report => report,
     }
 }
 
 fn io_fail(path: &Path, e: &std::io::Error) -> Outcome {
-    Outcome::Fail {
-        code: Code::Unavailable,
-        error: format!("{}: {e}", path.display()),
-        hint: format!("check permissions on {}, then rerun", path.display()),
-    }
+    fail(
+        Code::Unavailable,
+        format!("{}: {e}", path.display()),
+        format!("check permissions on {}, then rerun", path.display()),
+    )
 }
 
 #[cfg(test)]

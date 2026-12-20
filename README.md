@@ -30,9 +30,9 @@ Every `--help` ends with one runnable example. Session ids are Unix seconds; com
 
 ```sh
 hwo session new --base main --issue 3        # {"session","worktree","branch","dir","issues"}
-hwo session resume 1766170000                # reattach worktree and branch as-is
+hwo session resume --session 1766170000      # reattach worktree and branch as-is
 hwo session list                             # {"sessions":[{"session","worktree","branch","phase","pr_url"}]}
-hwo session clean 1766170000 --purge         # {"session","worktree_removed","branch_removed","purged"}
+hwo session clean --session 1766170000 --purge  # {"session","worktree_removed","branch_removed","purged"}
 ```
 
 ### handoff
