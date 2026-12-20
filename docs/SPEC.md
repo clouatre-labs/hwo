@@ -125,6 +125,7 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 - Images are positional, matching the API's `images[]` array: questions refer to "image 1", "image 2" in `--image` order. No name map, which removes the "images map" error class.
 - Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3), plus `log_error` when the log append fails.
 - More than 64 questions exit 2 (Cloudflare's per-request cap).
+- `questions` also accepts an array of specs, each keyed by its first string-valued `id` or `name`; two entries resolving to the same key exit 2 naming the key and both indices.
 - For ad-hoc decisions; replaces the `judge` rule in the global `AGENTS.md`.
 
 ### Clef client (shared by gate and judge)
