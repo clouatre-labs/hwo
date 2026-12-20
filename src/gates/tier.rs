@@ -33,7 +33,7 @@ const DEMOTE: &str = "one tier lower suffices";
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Tier proposed from Constraint #2 (simple, medium, complex)
+    /// Tier proposed from the coder skill's Constraint #2
     #[arg(long, value_enum)]
     proposed: Tier,
     /// Files changed (evidence)

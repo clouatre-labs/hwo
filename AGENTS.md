@@ -19,21 +19,16 @@ Toolchain: `rust-toolchain.toml`. Dependencies: `Cargo.toml`, with rationale and
 
 ## Standards
 
-- GPG sign and DCO sign-off every commit: `git commit -S --signoff -m "type(scope): subject"`.
-- Branch from `origin/main`, squash-merge via PR after `CI Result` and `DCO` pass.
 - Treat all repositories as public: no secrets, API keys, credentials, or PII.
-- Add REUSE SPDX headers (`SPDX-License-Identifier`, `SPDX-FileCopyrightText`) to new source files.
 - Pin all GitHub Actions and reusable workflows to full commit SHAs; validate with `actionlint` and `zizmor --min-severity medium`.
-- Runner policy: private repos run every job on `oci-arm` only; public repos use `ubuntu-26.04-arm` only.
+- Runners: `ubuntu-26.04-arm` (public repo; `oci-arm` if private), except the macOS release build on `macos-26`.
 - Add new check jobs to `CI Result`'s `needs` in `.github/workflows/ci.yml`.
 - Verify APIs and versions against installed packages or live docs before citing them.
 
-## CLI conventions (SPEC §3)
+## CLI conventions
 
-- stdout: exactly one compact JSON object per command; errors: one `{"error", "hint"}` object on stderr, built through `Outcome` in `src/main.rs`.
-- Exit codes: 0 ok, 1 decision or refusal, 2 invalid input (clap usage errors included), 3 environment unavailable.
-- Every `--help` ends with one runnable example.
-- Dependencies: update the SPEC §6 table before adding a crate.
+- SPEC §3 owns stdout, stderr and exit codes; build every result through `Outcome` in `src/main.rs`.
+- Every `--help` ends with one runnable example; `tests/cli.rs` runs each one.
 
 ## Testing
 
@@ -47,12 +42,12 @@ Toolchain: `rust-toolchain.toml`. Dependencies: `Cargo.toml`, with rationale and
 
 ## Releases
 
-- `.github/workflows/release.yml` owns the pipeline: a `vX.Y.Z` tag publishes to crates.io (trusted publishing from the `release` Environment), GitHub Releases (with SLSA provenance) and Homebrew (`clouatre-labs/homebrew-tap`).
+- `.github/workflows/release.yml` owns the pipeline: a `vX.Y.Z` tag builds the binaries, creates the GitHub Release (with SLSA provenance), publishes to crates.io (trusted publishing from the `release` Environment), then updates Homebrew (`clouatre-labs/homebrew-tap`). Built artifacts stay in the runner temp dir, outside the checkout, because `cargo publish` rejects untracked files.
 - Bump `Cargo.toml` in a PR and merge before tagging; the tag must match it, and release tags are immutable.
 
 ## Do not
 
-- Add dependencies without justification in the PR description.
+- Add a dependency without justifying it in the PR description and adding it to the SPEC §6 table.
 - Implement features or modify files outside the assigned issue scope.
 
 ## Read before editing

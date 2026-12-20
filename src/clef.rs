@@ -40,21 +40,20 @@ const CRITERIA_HINT: &str =
 
 #[derive(clap::Args)]
 #[command(
-    after_help = "Images are positional: \"image 1\" is the first --image, \"image 2\" the second. \
-clef-2 is sensitive to image order and picks a wrong image when no abstention option exists: \
+    after_help = "clef-2 is sensitive to image order and picks a wrong image when no abstention option exists: \
 add a \"none\" option to any choice across images.\n\n\
-Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"}}}' | hwo judge -\nExample: echo '{\"state\":{\"diff\":\"+2 lines\"},\"questions\":{\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}}}}' | hwo judge -"
+Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}}}}' | hwo judge -"
 )]
 pub struct JudgeArgs {
     /// Body `{state, questions}` as a JSON file, or `-` for stdin (default)
     input: Option<PathBuf>,
-    /// Model selector; default `HWO_MODEL`, else clef-2
+    /// Clef model; default: HWO_MODEL, else clef-2
     #[arg(long, value_parser = MODELS)]
     model: Option<String>,
     /// PNG, JPEG or WebP file; questions refer to "image 1", "image 2" in order
     #[arg(long = "image", value_name = "PATH")]
     images: Vec<PathBuf>,
-    /// Request timeout in seconds (default 30, 60 with images)
+    /// Time budget in seconds, retries included (default 30, 60 with images)
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
 }

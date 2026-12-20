@@ -21,11 +21,11 @@ use serde_json::{Value, json};
 pub enum Code {
     /// ok / proceed
     Ok = 0,
-    /// decision or refusal: gate stop, rework, defect, refused clean
+    /// decision or refusal: gate stop, rework, defect, citation fail, refused clean
     Decision = 1,
     /// invalid input: bad flags, unknown id, missing or invalid handoff
     Invalid = 2,
-    /// environment unavailable: git or gh missing, judge model unreachable
+    /// environment unavailable: git or gh missing or failing, file system errors, judge model unreachable
     Unavailable = 3,
 }
 

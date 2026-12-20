@@ -28,7 +28,7 @@ enum Verb {
     #[command(after_help = "Example: hwo handoff write plan --session 1766100000 < plan.json")]
     Write {
         stage: Stage,
-        /// Session id; inferred inside `.worktrees/<id>`
+        /// Session id; inferred when the cwd is inside .worktrees/<id>
         #[arg(long)]
         session: Option<u64>,
     },
@@ -36,7 +36,7 @@ enum Verb {
     #[command(after_help = "Example: hwo handoff check plan --session 1766100000")]
     Check {
         stage: Stage,
-        /// Session id; inferred inside `.worktrees/<id>`
+        /// Session id; inferred when the cwd is inside .worktrees/<id>
         #[arg(long)]
         session: Option<u64>,
     },
