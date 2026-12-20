@@ -3,8 +3,7 @@
 Org-wide methodology — runner policy, branch protection, golden workflows —
 lives in the shared baseline:
 [clouatre-labs/.github/docs/REPO-STANDARDS.md](https://github.com/clouatre-labs/.github/blob/main/docs/REPO-STANDARDS.md).
-This file lists only this template's repo-specific artifacts, decisions, and
-checklist.
+This file lists only this repo's specific artifacts, decisions, and checklist.
 
 ## Artifacts
 
@@ -14,7 +13,7 @@ checklist.
 | `.github/actionlint.yaml` | Declares `oci-arm` to `actionlint` | repo |
 | `.github/CODEOWNERS` | `@clouatre-labs/maintainers` on all paths; `@clouatre-labs/security-reviewers` on `.github/workflows/` | org standard |
 | `.github/instructions/pr-review.md` | PR review instructions for AI reviewers | repo |
-| `REUSE.toml`, `LICENSES/Apache-2.0.txt` | REUSE 3.2 licensing; new source files carry SPDX headers | repo |
+| `REUSE.toml`, `LICENSES/Apache-2.0.txt` | REUSE licensing; new source files carry SPDX headers | repo |
 | `.github/renovate.json` | Extends org preset `local>clouatre-labs/.github//default`; no root `renovate.json` | org preset |
 | `.github/zizmor.yml` | Targeted suppressions (`ref-version-mismatch`, `stale-action-refs` on `ci.yml`) with reasons | repo |
 | `.commitlintrc.yml`, `.markdownlint.jsonc` | Commitlint and markdownlint rules read by golden workflows | repo |
@@ -24,4 +23,4 @@ checklist.
 1. Private repo: add it to the `oci-arm-private` runner group. Public repo: no runner edits needed.
 2. Fill in `README.md`, `AGENTS.md`, and `.github/instructions/pr-review.md`.
 3. Add language build, test, and lint jobs to `.github/workflows/ci.yml` and include them in `ci-result`'s `needs`.
-4. Verify locally: `actionlint && uvx reuse lint`.
+4. Verify locally: `actionlint && uvx --with charset-normalizer reuse lint`.
