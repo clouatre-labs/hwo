@@ -124,6 +124,32 @@ fn confirm_streak_skips_the_judge() {
 }
 
 #[test]
+fn streak_reads_only_the_end_of_a_large_log() {
+    // Arrange: 1 MiB of older rows, then 20 confirms
+    let (repo, logs) = repo();
+    let host = gethostname::gethostname().to_string_lossy().into_owned();
+    let host = host.split('.').next().unwrap().to_string();
+    let old = json!({"stage": "tier", "gate_decision": "promote", "pad": "x".repeat(1000)});
+    let row = json!({"stage": "tier", "gate_decision": "confirm", "fallback": false});
+    let mut log = format!("{old}\n").repeat(1024);
+    log.push_str(&format!("{row}\n").repeat(20));
+    fs::write(logs.path().join(format!("{host}.jsonl")), log).unwrap();
+
+    // Act
+    let output = tier(
+        &repo,
+        &logs,
+        &["--proposed", "medium", "--files", "3", "--lines", "80"],
+    )
+    .output()
+    .unwrap();
+
+    // Assert
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["judge_skipped"], true);
+}
+
+#[test]
 fn missing_snapshot_exits_two_with_gh_hint() {
     // Arrange
     let (repo, logs) = repo();
@@ -271,11 +297,10 @@ fn unknown_model_exits_two_in_any_gate() {
     .output()
     .unwrap();
 
-    // Assert
+    // Assert: both name the valid models (the flag through clap, as `judge --model`)
     for output in [by_env, by_flag] {
         assert_eq!(output.status.code(), Some(2));
-        let err: Value = serde_json::from_slice(&output.stderr).unwrap();
-        assert!(err["hint"].as_str().unwrap().contains("clef-2"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("clef-2"));
     }
     assert!(fs::read_dir(logs.path()).unwrap().next().is_none());
 }
@@ -316,19 +341,35 @@ fn citation_fallback_keeps_a_mechanical_fail_and_logs_one_row() {
     assert_eq!(report["disagreements"], json!([]));
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
-    for key in [
-        "stage",
-        "timestamp",
-        "issue",
-        "verdict",
-        "gate_decision",
-        "fallback",
-        "repo",
-    ] {
+    for key in ["stage", "timestamp", "issue", "verdict", "fallback", "repo"] {
         assert!(rows[0].get(key).is_some(), "missing {key}");
     }
     assert_eq!(rows[0]["stage"], "citation");
+    assert_eq!(rows[0]["issue"], 7);
+    assert_eq!(rows[0]["verdict"], "fail");
     assert_eq!(rows[0]["disagreements"], json!([]));
+    assert!(rows[0].get("gate_decision").is_none());
+}
+
+#[test]
+fn citation_reports_escaping_anchors_without_sending_them() {
+    // Arrange
+    let (repo, logs) = repo();
+    let claims = json!({"claims": [
+        {"anchor": "../../etc/hosts:1", "claim": "a", "verified": true},
+        {"anchor": "README.md", "claim": "b", "verified": true},
+    ]});
+
+    // Act
+    let output = citation(&repo, &logs, &claims).output().unwrap();
+
+    // Assert: nothing was sent, so no call and no fallback
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["fallback"], false);
+    let rejected = report["rejected_anchors"].as_array().unwrap();
+    assert_eq!(rejected[0]["reason"], "outside the worktree");
+    assert_eq!(rejected[1]["anchor"], "README.md");
 }
 
 #[test]

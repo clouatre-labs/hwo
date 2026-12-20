@@ -7,17 +7,14 @@
 //! coder skill: `SKILL.md` Constraints #2 and #9 and
 //! `premise-gate.schema.json` `x-gate-rules.tier_escalation`.
 
-use std::fs;
-use std::path::Path;
-
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::{Report, ask};
-use crate::{Code, Outcome, log, session};
+use super::{Ctx, Report, issue_field};
+use crate::{Outcome, log};
 
 /// Version of the question wording below; bump on any text change.
-pub const WORDING_VERSION: u32 = 1;
+pub const WORDING_VERSION: u32 = 2;
 /// `x-gate-rules.tier_escalation.hold_threshold`.
 const HOLD_THRESHOLD: f64 = 0.3;
 /// Real-call confirm rows needed to skip the judge.
@@ -25,7 +22,7 @@ const STREAK: usize = 20;
 /// Constraint #2 single-file line limit for the simple tier.
 const SIMPLE_MAX_LINES: u64 = 50;
 
-/// Constraint #2 tier definitions, verbatim.
+/// The parentheticals of Constraint #2's tier definitions.
 const DEFINITIONS: &str = "Three tiers:
 - **Simple** (config, docs, CI, single-file <50 lines, no cross-repo research)
 - **Medium** (multi-file docs, cross-repo reference, well-understood patterns, no new abstractions, code >50 lines single- or multi-file)
@@ -48,9 +45,6 @@ pub struct Args {
     /// Issue whose snapshot issue-<N>.json is sent (repeatable); default: every snapshot
     #[arg(long = "issue")]
     issues: Vec<u64>,
-    /// Session id; inferred when the cwd is inside .worktrees/<id>
-    #[arg(long)]
-    session: Option<u64>,
 }
 
 /// The tier ladder, lowest first.
@@ -78,7 +72,7 @@ impl Tier {
     }
 }
 
-/// The judge's `tier` answer.
+/// The judge's answer to one `tier_<N>` question.
 #[derive(Debug, PartialEq)]
 pub struct Answer {
     choice: String,
@@ -87,9 +81,8 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// The `tier` choice answer; `None` when absent or off the criteria.
-    fn parse(answers: &Value) -> Option<Answer> {
-        let tier = &answers["tier"];
+    /// One question's choice answer; `None` when absent or off the criteria.
+    fn parse(tier: &Value) -> Option<Answer> {
         let choice = tier["choice"].as_str()?;
         ["confirm", "promote", "demote"]
             .contains(&choice)
@@ -114,22 +107,50 @@ impl Answer {
     }
 }
 
-/// The Constraint #9 request: `{state, questions}`.
-pub fn questions(issue_text: &str, proposed: Tier, files: u64, lines: u64) -> Value {
+/// Question key and issue text per issue: `tier_<N>`, or one `tier`
+/// question with no text for a session without snapshots.
+fn subjects(issues: &[u64], texts: Vec<String>) -> Vec<(String, String)> {
+    if issues.is_empty() {
+        return vec![("tier".to_string(), String::new())];
+    }
+    let keys = issues.iter().map(|n| format!("tier_{n}"));
+    keys.zip(texts).collect()
+}
+
+/// The Constraint #9 request: one `tier_<N>` choice per issue, each issue's
+/// text under `state.issue_text.tier_<N>`.
+pub fn questions(subjects: &[(String, String)], proposed: Tier, files: u64, lines: u64) -> Value {
+    let texts: Map<String, Value> = subjects
+        .iter()
+        .map(|(k, t)| (k.clone(), json!(t)))
+        .collect();
+    let questions: Map<String, Value> = subjects
+        .iter()
+        .map(|(key, _)| {
+            let question = json!({
+                "type": "choice",
+                "instructions": format!("{DEFINITIONS}\n\nJudge the issue in `state.issue_text.{key}`."),
+                "criteria": { "confirm": CONFIRM, "promote": PROMOTE, "demote": DEMOTE },
+            });
+            (key.clone(), question)
+        })
+        .collect();
     json!({
         "state": {
-            "issue_text": issue_text,
+            "issue_text": texts,
             "proposed_tier": proposed,
             "evidence": { "files_changed": files, "lines_changed": lines },
         },
-        "questions": {
-            "tier": {
-                "type": "choice",
-                "instructions": DEFINITIONS,
-                "criteria": { "confirm": CONFIRM, "promote": PROMOTE, "demote": DEMOTE },
-            }
-        }
+        "questions": questions,
     })
+}
+
+/// Every subject's answer, in order; `None` when any is missing or invalid.
+fn parse(answers: &Value, subjects: &[(String, String)]) -> Option<Vec<Answer>> {
+    subjects
+        .iter()
+        .map(|(key, _)| Answer::parse(&answers[key]))
+        .collect()
 }
 
 /// Direct mapping clamped to the ladder; below the hold threshold uncertainty
@@ -161,122 +182,79 @@ pub fn fallback(proposed: Tier, files: u64, lines: u64) -> (Tier, &'static str) 
     }
 }
 
-/// The last 20 real-call tier rows (`judge_skipped != true`, `fallback != true`)
+/// Skip the judge, never for `complex` (`x-gate-rules.tier_escalation.judge_skip_streak`),
+/// when the last 20 real-call tier rows (`judge_skipped != true`, `fallback != true`)
 /// are all `confirm`; fewer than 20 rows fail safe toward calling the judge.
-pub fn streak(rows: &[Value]) -> bool {
+pub fn streak(proposed: Tier, rows: &[Value]) -> bool {
     let real: Vec<&Value> = rows
         .iter()
         .filter(|r| r["stage"] == "tier" && r["judge_skipped"] != true && r["fallback"] != true)
         .collect();
-    real.len() >= STREAK
+    proposed != Tier::Complex
+        && real.len() >= STREAK
         && real[real.len() - STREAK..]
             .iter()
             .all(|r| r["gate_decision"] == "confirm")
 }
 
-/// Skip the judge on a confirm streak, never for `complex`.
-pub fn skip(proposed: Tier, rows: &[Value]) -> bool {
-    proposed != Tier::Complex && streak(rows)
-}
-
-/// `issue` log value: one number, several joined by commas, none null.
-pub(super) fn issue_field(issues: &[u64]) -> Value {
-    match issues {
-        [] => Value::Null,
-        [one] => json!(one),
-        many => json!(
-            many.iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-    }
-}
-
-/// `#N title` and body of each snapshot; a missing snapshot exits 2.
-pub(super) fn issue_text(dir: &Path, issues: &[u64]) -> Result<String, Outcome> {
-    issues
+/// Per-issue decisions; the session keeps the highest tier (the first on a tie).
+pub fn highest(proposed: Tier, answers: &[Answer]) -> Option<(Tier, &'static str, &Answer)> {
+    answers
         .iter()
-        .map(|n| {
-            let path = dir.join(format!("issue-{n}.json"));
-            let snap: Value = fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .ok_or_else(|| Outcome::Fail {
-                    code: Code::Invalid,
-                    error: format!("missing or invalid issue snapshot {}", path.display()),
-                    hint: format!(
-                        "gh issue view {n} --json number,title,body,url > {}",
-                        path.display()
-                    ),
-                })?;
-            let (title, body) = (snap["title"].as_str(), snap["body"].as_str());
-            Ok(format!(
-                "#{n} {}\n\n{}",
-                title.unwrap_or(""),
-                body.unwrap_or("")
-            ))
+        .map(|a| {
+            let (tier, decision) = decide(proposed, a);
+            (tier, decision, a)
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|texts| texts.join("\n\n---\n\n"))
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
 }
 
 /// Runs `hwo gate tier`: streak skip, else one Clef call, else fallback.
-pub fn run(args: &Args) -> Outcome {
-    let (_, session) = match session::resolve(args.session) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let issues = if args.issues.is_empty() {
-        session.issues()
-    } else {
-        args.issues.clone()
-    };
-    let text = match issue_text(&session.dir, &issues) {
-        Ok(text) => text,
-        Err(outcome) => return outcome,
-    };
+pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
+    let issues = ctx.issues(&args.issues);
+    let subjects = subjects(&issues, ctx.issue_texts(&issues)?);
     let (proposed, files, lines) = (args.proposed, args.files, args.lines);
-    let skipped = skip(proposed, &log::tail(log::TAIL));
-    let (answer, answers, error) = if skipped {
+    let skipped = streak(proposed, &log::tail(log::TAIL));
+    let (parsed, answers, error) = if skipped {
         (None, Value::Null, None)
     } else {
-        match ask(&questions(&text, proposed, files, lines)).and_then(|answers| {
-            Answer::parse(&answers)
-                .map(|a| (a, answers))
-                .ok_or_else(|| "answer has no valid `tier` choice".to_string())
-        }) {
-            Ok((answer, answers)) => (Some(answer), answers, None),
-            Err(error) => (None, Value::Null, Some(error)),
-        }
+        ctx.judged(
+            &questions(&subjects, proposed, files, lines),
+            |answers| parse(answers, &subjects),
+            "a valid `tier_<N>` choice per issue",
+        )
     };
-    let (tier, decision) = match (&answer, skipped) {
-        (Some(answer), _) => decide(proposed, answer),
+    let best = parsed
+        .as_deref()
+        .and_then(|answers| highest(proposed, answers));
+    let (tier, decision) = match (best, skipped) {
+        (Some((tier, decision, _)), _) => (tier, decision),
         (None, true) => (proposed, "confirm"),
         (None, false) => fallback(proposed, files, lines),
     };
+    let answer = best.map(|(_, _, answer)| answer);
     let row = json!({
         "issue": issue_field(&issues),
         "tier": tier,
         "proposed_tier": proposed,
-        "confidence": answer.as_ref().and_then(|a| a.confidence),
-        "margin": answer.as_ref().and_then(Answer::margin),
-        "probabilities": answer.as_ref().and_then(|a| a.probabilities.clone()),
+        "confidence": answer.and_then(|a| a.confidence),
+        "margin": answer.and_then(Answer::margin),
+        "probabilities": answer.and_then(|a| a.probabilities.clone()),
         "gate_decision": decision,
         "judge_skipped": skipped,
         "wording_version": WORDING_VERSION,
     });
+    let disagreement = parsed.iter().flatten().any(|a| a.choice != "confirm");
     Report {
         gate: "tier",
-        code: Code::Ok,
+        stop: false,
         decision,
         proposal: json!(proposed),
         answers,
         error,
-        disagreement: answer.as_ref().is_some_and(|a| a.choice != "confirm"),
+        disagreement,
         extra: json!({ "tier": tier, "judge_skipped": skipped }),
     }
-    .emit(row)
+    .emit(ctx, row)
 }
 
 #[cfg(test)]
@@ -374,9 +352,9 @@ mod tests {
     #[test]
     fn parse_reads_choice_and_rejects_unknown_ones() {
         // Arrange
-        let good = json!({"tier": {"type": "choice", "choice": "promote", "confidence": 0.6,
-            "probabilities": {"confirm": 0.2, "promote": 0.7, "demote": 0.1}}});
-        let bad = json!({"tier": {"type": "choice", "choice": "maybe"}});
+        let good = json!({"type": "choice", "choice": "promote", "confidence": 0.6,
+            "probabilities": {"confirm": 0.2, "promote": 0.7, "demote": 0.1}});
+        let bad = json!({"type": "choice", "choice": "maybe"});
 
         // Act
         let parsed = Answer::parse(&good).unwrap();
@@ -388,22 +366,57 @@ mod tests {
     }
 
     #[test]
-    fn questions_follow_the_skill_payload() {
-        // Arrange / Act
-        let body = questions("#7 gate", Tier::Simple, 1, 10);
+    fn questions_ask_one_tier_question_per_issue() {
+        // Arrange
+        let subjects = subjects(&[7, 9], vec!["#7 a".into(), "#9 b".into()]);
+
+        // Act
+        let body = questions(&subjects, Tier::Simple, 1, 10);
 
         // Assert
         assert_eq!(body["state"]["proposed_tier"], "simple");
         assert_eq!(body["state"]["evidence"]["lines_changed"], 10);
-        let tier = &body["questions"]["tier"];
+        assert_eq!(body["state"]["issue_text"]["tier_9"], "#9 b");
+        let tier = &body["questions"]["tier_7"];
         assert_eq!(tier["type"], "choice");
-        assert!(
-            tier["instructions"]
-                .as_str()
-                .unwrap()
-                .contains("single-file <50 lines")
-        );
+        let text = tier["instructions"].as_str().unwrap();
+        assert!(text.contains("single-file <50 lines") && text.ends_with("issue_text.tier_7`."));
         assert_eq!(tier["criteria"].as_object().unwrap().len(), 3);
+        assert_eq!(body["questions"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_session_without_snapshots_gets_one_tier_question() {
+        // Arrange / Act
+        let subjects = subjects(&[], vec![]);
+
+        // Assert
+        assert_eq!(subjects, [("tier".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn the_highest_per_issue_tier_wins() {
+        // Arrange
+        let answers = [answer("confirm", Some(0.9)), answer("promote", Some(0.9))];
+
+        // Act
+        let best = highest(Tier::Medium, &answers);
+
+        // Assert
+        assert_eq!(
+            best.map(|(t, d, _)| (t, d)),
+            Some((Tier::Complex, "promote"))
+        );
+    }
+
+    #[test]
+    fn a_missing_per_issue_answer_falls_back() {
+        // Arrange
+        let subjects = subjects(&[7, 9], vec![String::new(), String::new()]);
+        let answers = json!({"tier_7": {"choice": "confirm"}});
+
+        // Act / Assert
+        assert_eq!(parse(&answers, &subjects), None);
     }
 
     #[test]
@@ -426,9 +439,9 @@ mod tests {
         let log = rows(&["confirm"; 20]);
 
         // Act / Assert
-        assert!(skip(Tier::Simple, &log));
-        assert!(skip(Tier::Medium, &log));
-        assert!(!skip(Tier::Complex, &log));
+        assert!(streak(Tier::Simple, &log));
+        assert!(streak(Tier::Medium, &log));
+        assert!(!streak(Tier::Complex, &log));
     }
 
     #[test]
@@ -437,7 +450,7 @@ mod tests {
         let log = rows(&["confirm"; 19]);
 
         // Act / Assert
-        assert!(!skip(Tier::Simple, &log));
+        assert!(!streak(Tier::Simple, &log));
     }
 
     #[test]
@@ -451,15 +464,7 @@ mod tests {
         broken[19]["gate_decision"] = json!("promote");
 
         // Act / Assert
-        assert!(!streak(&log));
-        assert!(!streak(&broken));
-    }
-
-    #[test]
-    fn issue_field_matches_the_coder_log() {
-        // Arrange / Act / Assert
-        assert_eq!(issue_field(&[7]), json!(7));
-        assert_eq!(issue_field(&[7, 9]), json!("7,9"));
-        assert_eq!(issue_field(&[]), Value::Null);
+        assert!(!streak(Tier::Simple, &log));
+        assert!(!streak(Tier::Simple, &broken));
     }
 }

@@ -9,21 +9,27 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
+use crate::session::Repo;
 use crate::{Code, Outcome, log};
 
 /// Model selectors accepted by Cloudflare; `model` is always sent in the body.
 pub const MODELS: [&str; 3] = ["clef", "clef-2", "clef-flash"];
-pub const DEFAULT_MODEL: &str = "clef-2";
+const DEFAULT_MODEL: &str = "clef-2";
+/// Cloudflare accepts 1 to 64 questions per request.
+pub const MAX_QUESTIONS: usize = 64;
 /// Retries after the first attempt, on 429 and transport errors only.
 const RETRIES: u32 = 2;
 const BACKOFF: Duration = Duration::from_millis(500);
-const RETRY_AFTER_MAX_SECS: u64 = 10;
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
+/// Cloudflare 429 error codes for an exhausted daily allocation: never retried.
+const QUOTA_CODES: [u64; 2] = [3036, 4006];
+const NO_CREDENTIALS: &str = "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set";
 const MIB: u64 = 1024 * 1024;
 
 const MAP_HINT: &str =
@@ -61,20 +67,46 @@ fn invalid(error: impl Into<String>, hint: impl Into<String>) -> Outcome {
     }
 }
 
-/// Model unreachable or credentials missing: `{fallback: true, error}`, exit 3.
-fn fallback(error: &str) -> Outcome {
-    Outcome::Report(
-        Code::Unavailable,
-        json!({ "fallback": true, "error": error }),
-    )
-}
-
 /// `hwo judge`: validate, normalize, load images, then one Clef request.
+/// Every call is logged, bodies rejected with exit 2 included.
 pub fn judge(args: &JudgeArgs) -> Outcome {
-    run(args).unwrap_or_else(|outcome| outcome)
+    let repo = Repo::discover().ok();
+    let (model, body, normalized) = match prepare(args) {
+        Ok(prepared) => prepared,
+        Err(outcome) => {
+            if let Outcome::Fail { error, .. } = &outcome {
+                // Best effort: the `{error, hint}` stderr shape has no room for a log error.
+                let row = json!({ "stage": "judge", "rejected": error, "fallback": false });
+                let _ = log::append(row, repo.as_ref());
+            }
+            return outcome;
+        }
+    };
+    let result = Clef::new(model).call(&body, args.timeout.map(Duration::from_secs));
+    let row = json!({
+        "stage": "judge",
+        "model": model,
+        "normalized": normalized,
+        "fallback": result.is_err(),
+    });
+    let (code, mut out) = match result {
+        Ok(mut out) => {
+            out["normalized"] = json!(normalized);
+            (Code::Ok, out)
+        }
+        Err(error) => (
+            Code::Unavailable,
+            json!({ "fallback": true, "error": error }),
+        ),
+    };
+    if let Err(e) = log::append(row, repo.as_ref()) {
+        out["log_error"] = json!(e.to_string());
+    }
+    Outcome::Report(code, out)
 }
 
-fn run(args: &JudgeArgs) -> Result<Outcome, Outcome> {
+/// Model, request body (images included) and applied normalizations; `Err` exits 2.
+fn prepare(args: &JudgeArgs) -> Result<(&'static str, Value, Vec<String>), Outcome> {
     let model = resolve_model(args.model.as_deref(), std::env::var("HWO_MODEL").ok())?;
     let text = read_input(args.input.as_deref())
         .map_err(|e| invalid(e, "pass a readable JSON file path, or `-` to read stdin"))?;
@@ -86,33 +118,10 @@ fn run(args: &JudgeArgs) -> Result<Outcome, Outcome> {
     })?;
     let (mut request, normalized) = normalize_body(body)?;
     let images = load_images(&args.images, model)?;
-    request.insert("model".into(), json!(model));
     if !images.is_empty() {
         request.insert("images".into(), json!(images));
     }
-    let timeout = args
-        .timeout
-        .unwrap_or(if images.is_empty() { 30 } else { 60 });
-    let body = Value::Object(request);
-    let result = credentials()
-        .ok_or_else(|| {
-            "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set".to_string()
-        })
-        .and_then(|creds| call(&creds, model, &body, Duration::from_secs(timeout)));
-    // Best effort: a log failure never changes the judge outcome.
-    let _ = log::append(json!({
-        "stage": "judge",
-        "model": model,
-        "normalized": normalized,
-        "fallback": result.is_err(),
-    }));
-    Ok(match result {
-        Ok(mut result) => {
-            result["normalized"] = json!(normalized);
-            Outcome::Report(Code::Ok, result)
-        }
-        Err(error) => fallback(&error),
-    })
+    Ok((model, Value::Object(request), normalized))
 }
 
 fn read_input(path: Option<&Path>) -> Result<String, String> {
@@ -139,13 +148,13 @@ pub fn resolve_model(flag: Option<&str>, env: Option<String>) -> Result<&'static
 }
 
 /// Cloudflare credentials from `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-pub struct Credentials {
-    pub token: String,
-    pub account_id: String,
+struct Credentials {
+    token: String,
+    account_id: String,
 }
 
 /// Both values set and non-empty, else `None` (fallback, not an error).
-pub fn credentials() -> Option<Credentials> {
+fn credentials() -> Option<Credentials> {
     let get = |k| std::env::var(k).ok().map(|v: String| v.trim().to_string());
     let token = get("CLOUDFLARE_API_TOKEN").filter(|v| !v.is_empty())?;
     let account_id = get("CLOUDFLARE_ACCOUNT_ID").filter(|v| !v.is_empty())?;
@@ -194,6 +203,15 @@ fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outc
     };
     if questions.is_empty() {
         return Err(invalid("\"questions\" is empty", MAP_HINT));
+    }
+    if questions.len() > MAX_QUESTIONS {
+        return Err(invalid(
+            format!(
+                "\"questions\" has {} entries; Cloudflare accepts at most {MAX_QUESTIONS}",
+                questions.len()
+            ),
+            "split the questions across several judge calls of at most 64 each",
+        ));
     }
     let mut normalized = Vec::new();
     let mut out = Map::new();
@@ -456,25 +474,34 @@ pub fn load_images(paths: &[PathBuf], model: &str) -> Result<Vec<String>, Outcom
         .collect()
 }
 
-/// Retry policy: delay before the next attempt, or `None` to stop.
-/// `status` is `None` for a transport error; only 429 and transport errors
-/// retry, 429 honoring `Retry-After` seconds capped at 10 s.
-fn retry_delay(status: Option<u16>, retry_after: Option<&str>, attempt: u32) -> Option<Duration> {
-    if attempt >= RETRIES {
-        return None;
-    }
-    let backoff = BACKOFF * (attempt + 1);
-    match status {
-        None => Some(backoff),
-        Some(429) => Some(
-            retry_after
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map_or(backoff, |s| {
-                    Duration::from_secs(s.min(RETRY_AFTER_MAX_SECS))
-                }),
-        ),
-        Some(_) => None,
-    }
+/// Delay before retry `attempt + 1`, or `None` after the last retry: the
+/// server's `Retry-After` when given, else a linear backoff.
+fn retry_delay(retry_after: Option<Duration>, attempt: u32) -> Option<Duration> {
+    (attempt < RETRIES).then(|| retry_after.unwrap_or(BACKOFF * (attempt + 1)))
+}
+
+/// `Retry-After` as seconds or an HTTP-date relative to `now`, capped at 10 s.
+fn retry_after(value: &str, now: jiff::Timestamp) -> Option<Duration> {
+    static HTTP_DATE: jiff::fmt::rfc2822::DateTimeParser =
+        jiff::fmt::rfc2822::DateTimeParser::new();
+    let value = value.trim();
+    let wait = match value.parse::<u64>() {
+        Ok(secs) => Duration::from_secs(secs),
+        Err(_) => {
+            let at = HTTP_DATE.parse_timestamp(value).ok()?;
+            Duration::try_from(at.duration_since(now)).unwrap_or_default()
+        }
+    };
+    Some(wait.min(RETRY_AFTER_MAX))
+}
+
+/// A 429 whose `errors[].code` says the daily allocation is exhausted.
+fn quota_exhausted(payload: &Value) -> bool {
+    payload["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|e| e["code"].as_u64().is_some_and(|c| QUOTA_CODES.contains(&c)))
 }
 
 /// Unwrap the REST envelope to `{answers, model, usage}`; `success: false`
@@ -506,56 +533,66 @@ fn unwrap_envelope(status: u16, payload: &Value, model: &str) -> Result<Value, S
     }))
 }
 
-/// One Clef request with retries; the error string is redacted.
-pub fn call(
-    creds: &Credentials,
-    model: &str,
-    body: &Value,
-    timeout: Duration,
-) -> Result<Value, String> {
-    let url = format!(
-        "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/@cf/cloudflare/{model}",
-        creds.account_id
-    );
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
-    let mut attempt = 0;
-    loop {
-        let sent = agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", creds.token))
-            .send_json(body);
-        let delay = match sent {
-            Err(ureq::Error::Timeout(t)) => return Err(redact(&format!("timeout: {t}"), creds)),
-            Err(e) => match retry_delay(None, None, attempt) {
-                Some(delay) => delay,
-                None => return Err(redact(&e.to_string(), creds)),
-            },
-            Ok(mut response) => {
-                let status = response.status().as_u16();
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-                let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
-                match (
-                    status,
-                    retry_delay(Some(status), retry_after.as_deref(), attempt),
-                ) {
-                    (429, Some(delay)) => delay,
-                    _ => {
-                        return unwrap_envelope(status, &payload, model)
-                            .map_err(|e| redact(&e, creds));
-                    }
+/// The resolved model and one HTTP agent, shared by every request of the process.
+pub struct Clef {
+    pub model: &'static str,
+    agent: ureq::Agent,
+}
+
+impl Clef {
+    pub fn new(model: &'static str) -> Clef {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        Clef { model, agent }
+    }
+
+    /// One request with `model` injected; retries share one `timeout` budget
+    /// (default 30 s, 60 s with images). `Err` is the redacted fallback reason.
+    pub fn call(&self, body: &Value, timeout: Option<Duration>) -> Result<Value, String> {
+        let creds = credentials().ok_or(NO_CREDENTIALS)?;
+        let mut body = body.clone();
+        body["model"] = json!(self.model);
+        let secs = if body.get("images").is_some() { 60 } else { 30 };
+        let deadline = Instant::now() + timeout.unwrap_or(Duration::from_secs(secs));
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let url = format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/@cf/cloudflare/{}",
+            creds.account_id, self.model
+        );
+        let mut attempt = 0;
+        loop {
+            let sent = (self.agent.post(&url).config())
+                .timeout_global(Some(left()))
+                .build()
+                .header("Authorization", &format!("Bearer {}", creds.token))
+                .send_json(&body);
+            let (delay, error) = match sent {
+                Err(ureq::Error::Timeout(t)) => {
+                    return Err(redact(&format!("timeout: {t}"), &creds));
                 }
+                Err(e) => (retry_delay(None, attempt), e.to_string()),
+                Ok(mut response) => {
+                    let status = response.status().as_u16();
+                    let wait = (response.headers().get("retry-after"))
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| retry_after(v, jiff::Timestamp::now()));
+                    let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
+                    let result = unwrap_envelope(status, &payload, self.model);
+                    if status != 429 || quota_exhausted(&payload) {
+                        return result.map_err(|e| redact(&e, &creds));
+                    }
+                    let error = result.err().unwrap_or_else(|| format!("HTTP {status}"));
+                    (retry_delay(wait, attempt), error)
+                }
+            };
+            match delay.filter(|d| *d < left()) {
+                Some(delay) => std::thread::sleep(delay),
+                None => return Err(redact(&error, &creds)),
             }
-        };
-        std::thread::sleep(delay);
-        attempt += 1;
+            attempt += 1;
+        }
     }
 }
 
@@ -755,27 +792,65 @@ mod tests {
     }
 
     #[test]
-    fn retry_honors_retry_after_on_429_capped_at_ten_seconds() {
-        // Arrange / Act / Assert
+    fn retry_after_reads_seconds_and_http_dates_capped_at_ten_seconds() {
+        // Arrange
+        let now: jiff::Timestamp = "2026-12-19T12:00:00Z".parse().unwrap();
+
+        // Act / Assert
+        assert_eq!(retry_after("3", now), Some(Duration::from_secs(3)));
+        assert_eq!(retry_after("120", now), Some(RETRY_AFTER_MAX));
         assert_eq!(
-            retry_delay(Some(429), Some("3"), 0),
-            Some(Duration::from_secs(3))
+            retry_after("Sat, 19 Dec 2026 12:00:04 GMT", now),
+            Some(Duration::from_secs(4))
         );
         assert_eq!(
-            retry_delay(Some(429), Some("120"), 1),
-            Some(Duration::from_secs(10))
+            retry_after("Sat, 19 Dec 2026 11:00:00 GMT", now),
+            Some(Duration::ZERO)
         );
-        assert_eq!(retry_delay(Some(429), None, 0), Some(BACKOFF));
-        assert_eq!(retry_delay(None, None, 1), Some(BACKOFF * 2));
+        assert_eq!(retry_after("soon", now), None);
     }
 
     #[test]
-    fn retry_stops_on_auth_errors_and_after_two_retries() {
+    fn retry_backs_off_and_stops_after_two_retries() {
         // Arrange / Act / Assert
-        assert_eq!(retry_delay(Some(401), None, 0), None);
-        assert_eq!(retry_delay(Some(403), Some("1"), 0), None);
-        assert_eq!(retry_delay(Some(429), Some("1"), RETRIES), None);
-        assert_eq!(retry_delay(None, None, RETRIES), None);
+        assert_eq!(retry_delay(None, 0), Some(BACKOFF));
+        assert_eq!(retry_delay(None, 1), Some(BACKOFF * 2));
+        assert_eq!(
+            retry_delay(Some(Duration::from_secs(3)), 0),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(retry_delay(Some(Duration::from_secs(1)), RETRIES), None);
+    }
+
+    #[test]
+    fn quota_codes_fail_fast_and_rate_limits_retry() {
+        // Arrange
+        let quota = json!({"success": false, "errors": [{"code": 3036, "message": "daily limit"}]});
+        let rate = json!({"success": false, "errors": [{"code": 971, "message": "slow down"}]});
+
+        // Act / Assert
+        assert!(quota_exhausted(&quota));
+        assert!(!quota_exhausted(&rate));
+        assert!(!quota_exhausted(&Value::Null));
+    }
+
+    #[test]
+    fn more_than_64_questions_are_invalid() {
+        // Arrange
+        let questions: Map<String, Value> = (0..=MAX_QUESTIONS)
+            .map(|i| {
+                (
+                    format!("q{i}"),
+                    json!({"type": "noul", "instructions": "x"}),
+                )
+            })
+            .collect();
+
+        // Act
+        let hint = body_hint(json!({"state": {}, "questions": questions}));
+
+        // Assert
+        assert!(hint.contains("at most 64"), "{hint}");
     }
 
     #[test]
@@ -827,11 +902,10 @@ mod tests {
     #[ignore = "live Cloudflare call"]
     fn live_call_returns_answers() {
         // Arrange
-        let creds = credentials().expect("credentials");
-        let body = json!({"model": "clef-2", "state": {"n": 4}, "questions": {"even": {"type": "noul", "instructions": "Is n even?"}}});
+        let body = json!({"state": {"n": 4}, "questions": {"even": {"type": "noul", "instructions": "Is n even?"}}});
 
         // Act
-        let out = call(&creds, "clef-2", &body, Duration::from_secs(30)).unwrap();
+        let out = Clef::new("clef-2").call(&body, None).unwrap();
 
         // Assert
         assert!(out["answers"]["even"].is_object(), "{out}");

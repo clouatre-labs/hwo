@@ -49,13 +49,13 @@ hwo handoff schema scout                                  # JSON Schema 2020-12 
 
 ### gate
 
-Each gate prints `{"gate","decision","proposal","answers","fallback","disagreement"}` plus gate-specific fields, and appends one line to the decision log.
+Each gate prints `{"gate","decision","proposal","answers","fallback","disagreement"}` plus gate-specific fields, and appends one line to the decision log (`gate visual` with an empty `visual[]` makes no call and logs nothing).
 
 ```sh
 hwo gate tier --proposed medium --files 3 --lines 40 --issue 7   # tier: confirm, promote, demote, hold, escalate
 hwo gate premise --session 1766100000                            # premise: proceed, soften, stop
 hwo gate plan --issue 10                                         # plan_completeness: proceed, rework
-hwo gate visual                                                  # visual: pass, defect (reads plan.visual[] and shot-<name>.png)
+hwo gate visual                                                  # visual: pass, defect (reads plan.visual[] and shot-<slug>.png; route /a/b is shot-a-b.png)
 hwo gate citation --claims claims.json                           # citation: pass, pass_with_notes, fail
 ```
 

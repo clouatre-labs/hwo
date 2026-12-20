@@ -56,7 +56,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Stage::Progress => "progress",
             Stage::Scout => "scout",
@@ -67,7 +67,7 @@ impl Stage {
         }
     }
 
-    fn file(self) -> &'static str {
+    pub fn file(self) -> &'static str {
         match self {
             Stage::Progress => "00-progress.json",
             Stage::Scout => "01a-research-scout.json",
@@ -78,7 +78,7 @@ impl Stage {
         }
     }
 
-    fn author(self) -> &'static str {
+    pub fn author(self) -> &'static str {
         match self {
             Stage::Progress | Stage::Plan => "the orchestrator",
             Stage::Scout => "coder-scout",

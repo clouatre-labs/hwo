@@ -48,7 +48,8 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 | Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
 | Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
 
-- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list. The tier streak skip stays global across repos, as today.
+- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name, from the repo the command already resolved). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list, or `rejected` (the error) for a body rejected with exit 2. The tier streak skip stays global across repos, as today; it reads only the last 512 KiB of the log.
+- The log dir is never relative: a relative `HWO_LOG_DIR` or `XDG_STATE_HOME` is ignored, and without `HOME` the account's home directory is used; when none is known the append fails and the command reports `log_error`.
 - Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`); on collision (worktree path, session dir or branch taken, including a lost race) increment and retry, at most 32 ids. No random source.
 - Concurrency: creating the branch `feat/session-<id>` (`git branch --no-track`) claims an id atomically; a failed `git worktree add` removes any worktree it left and deletes that branch, then exits 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). No lock files.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json`.
@@ -97,19 +98,19 @@ Fields without a type note are strings. `write` and `check` resolve the session 
 
 ### gate
 
-Each gate reads the session's handoffs, builds one Clef request from a fixed template, applies its rule, appends one log line, and prints `{"gate","decision","proposal","answers","fallback","disagreement"}`.
+Each gate reads the session's handoffs, builds one Clef request from a fixed template, applies its rule, appends one log line, and prints `{"gate","decision","proposal","answers","fallback","disagreement"}`. Gates read handoffs as `hwo handoff check` validates them: a missing file exits 2 with `error: missing` and a hint to re-spawn its author, an invalid one with `error: invalid` and a hint naming the file, the field and the `hwo handoff check <stage> --session <id>` rerun.
 
 | Command | Inputs | Decisions (exit) |
 |---|---|---|
-| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); adds `tier` and `judge_skipped`. Streak skip: the judge is skipped (never for `complex`) when the last 20 real-call tier rows (not skipped, not fallback) are all `confirm`. Fallback tie-break: the proposal stands, raised to `medium` (`escalate`) when the evidence exceeds the simple tier (`--files` > 1 or `--lines` >= 50); never overrides a judge answer |
+| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); adds `tier` and `judge_skipped`. One `tier_<N>` question per issue (one `tier` question without snapshots), each issue's text under `state.issue_text.tier_<N>`; the session keeps the highest resulting tier, and its row carries that answer's `confidence`, `margin` and `probabilities`. Streak skip: the judge is skipped (never for `complex`) when the last 20 real-call tier rows (not skipped, not fallback) are all `confirm`. Fallback tie-break: the proposal stands, raised to `medium` (`escalate`) when the evidence exceeds the simple tier (`--files` > 1 or `--lines` >= 50); never overrides a judge answer |
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1); fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
-| `hwo gate visual` | `plan.visual[]` + `shot-<name>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; a missing screenshot exits 2; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
+| `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
 | `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass`/`pass_with_notes` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
 
-`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). One request sends each anchor's lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul. A mechanical FAIL softens when `verifiable` noul > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, gate_decision, fallback, disagreements}`.
+`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). Each request sends up to 32 anchors' lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul (Cloudflare's 64-question cap); answers are merged, and any failed or incomplete request is a fallback. An anchor that does not parse or resolves outside the worktree (`..`, absolute, or through a symlink) is not sent: it is listed in `rejected_anchors` with a reason and keeps its mechanical verdict. A mechanical FAIL softens only when both `verifiable` and `supported` nouls are > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, fallback, disagreements}`, without `gate_decision` (no citation vocabulary in `x-gate-rules.telemetry`).
 
-Every gate takes `--model` (> `HWO_MODEL` > `clef-2`); an unknown model exits 2 with a hint before any gate work, the only model problem that is not a fallback.
+Every gate takes `--model` (> `HWO_MODEL` > `clef-2`) and `--session`, before or after the gate name. `--model` is checked against the same possible values as `judge --model`; an unknown `HWO_MODEL` exits 2 with a hint; both happen before any gate work and are the only model problems that are not a fallback.
 
 Templates, thresholds and trigger patterns are Rust constants ported verbatim from `gates.md` and `x-gate-rules`, versioned by `WORDING_VERSION` (logged, as in furet). hwo becomes their single source; `x-gate-rules` is deleted from the skill.
 
@@ -119,13 +120,14 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 
 - Input body `{state, questions}`; the shape normalizations and fix hints from `decisions-judge-mcp/schema.mjs` are ported. Each applied normalization is listed in `normalized` (output and log), so the malformed-call metric stays measurable.
 - Images are positional, matching the API's `images[]` array: questions refer to "image 1", "image 2" in `--image` order. No name map, which removes the "images map" error class.
-- Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3).
+- Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3), plus `log_error` when the log append fails.
+- More than 64 questions exit 2 (Cloudflare's per-request cap).
 - For ad-hoc decisions; replaces the `judge` rule in the global `AGENTS.md`.
 
 ### Clef client (shared by gate and judge)
 
 - `POST https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/<model>`, bearer `CLOUDFLARE_API_TOKEN`; body `{model, state, questions[, images]}` with `model` always injected (required by all three models); `--model` > `HWO_MODEL` > `clef-2`.
-- Timeout 30 s (60 s with images). Retries: 2, on 429 and transport errors only, honoring `Retry-After` (capped at 10 s). 401/403/4xx fail fast.
+- One HTTP agent per process (`gate visual` reuses it across pages). Timeout 30 s (60 s with images), one budget across all attempts and waits. Retries: 2, on 429 and transport errors only, honoring `Retry-After` in seconds or as an HTTP-date (capped at 10 s); a retry that would not fit the budget is not made. A 429 with Cloudflare error code 3036 or 4006 (daily allocation exhausted) and 401/403/other 4xx fail fast.
 - The REST response `{result, success, errors, messages}` is unwrapped to `result.{answers, model, usage}`; `success: false` or a non-empty `errors` becomes the fallback `error` text.
 - Images: PNG/JPEG/WebP data URLs, no remote URLs. Limits checked per model before the request:
 
@@ -148,6 +150,7 @@ src/session.rs     new, resume, list, clean
 src/handoff.rs     stage schemas (schemars), validation, atomic write
 src/clef.rs        request, retry, redaction
 src/log.rs         jsonl append, streak query
+src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
 src/gates/{tier,premise,plan,visual,citation}.rs
 ```
 
@@ -162,14 +165,13 @@ Gate logic is pure functions (`propose`, `questions`, `decide`) tested without n
 | serde_json | 1.0.157 | I/O |
 | schemars | 1.2.3 (JSON Schema 2020-12) | `handoff schema` |
 | ureq | 3.6 (json; default rustls with aws-lc-rs + gzip) | blocking HTTPS, same as furet |
-| anyhow | 1.0.105 | errors (application) |
 | base64 | 0.23 | image data URLs |
 | jiff | 1.1.1 (`default-features = false`, `std`, which implies `alloc`) | ISO-8601 timestamps; no tz database |
 | gethostname | 1.1 | log file name |
 
 Dev: `assert_cmd` 2.2, `tempfile` 3.27 (integration tests on a temp git repo).
 
-Rejected: tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; no locks needed), thiserror (no library), jsonschema (serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
+Rejected: anyhow (its one call site formatted an I/O error; `std::io::Result` with the path in the message suffices), tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; no locks needed), thiserror (no library), jsonschema (serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
 
 Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance files, REUSE, commitlint, markdownlint), then copy the Rust pieces from furet (`rust-toolchain.toml`, `deny.toml`, CI and release workflows).
 

@@ -82,6 +82,85 @@ fn too_many_images_exit_two_before_any_request() {
     assert!(err["error"].as_str().unwrap().contains("at most 4 images"));
 }
 
+/// The rows of the single log file in `dir`.
+fn log_rows(dir: &std::path::Path) -> Vec<Value> {
+    let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+    std::fs::read_to_string(file.path())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn rejected_body_is_logged() {
+    // Arrange
+    let logs = tempfile::tempdir().unwrap();
+
+    // Act
+    let output = judge_offline()
+        .env("HWO_LOG_DIR", logs.path())
+        .write_stdin("not json")
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let rows = log_rows(logs.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "judge");
+    assert!(
+        rows[0]["rejected"]
+            .as_str()
+            .unwrap()
+            .contains("not valid JSON")
+    );
+}
+
+#[test]
+fn log_failure_is_reported_in_the_output() {
+    // Arrange
+    let blocker = tempfile::NamedTempFile::new().unwrap();
+
+    // Act
+    let output = judge_offline()
+        .env("HWO_LOG_DIR", blocker.path())
+        .write_stdin(BODY)
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    let body = json_line(&output.stdout);
+    assert!(
+        body["log_error"]
+            .as_str()
+            .unwrap()
+            .contains("cannot append")
+    );
+}
+
+#[test]
+fn relative_log_and_state_dirs_are_ignored_for_home() {
+    // Arrange
+    let (cwd, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+
+    // Act
+    let output = judge_offline()
+        .current_dir(cwd.path())
+        .env("HWO_LOG_DIR", "logs")
+        .env("XDG_STATE_HOME", "state")
+        .env("HOME", home.path())
+        .write_stdin(BODY)
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    assert!(std::fs::read_dir(cwd.path()).unwrap().next().is_none());
+    assert_eq!(log_rows(&home.path().join(".local/state/hwo")).len(), 1);
+}
+
 /// Live: needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
 #[test]
 #[ignore = "live Cloudflare call"]

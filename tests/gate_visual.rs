@@ -27,11 +27,11 @@ fn repo(visual: &[&str]) -> (TempDir, PathBuf, TempDir) {
     fs::create_dir_all(&dir).unwrap();
     let snapshot = json!({"number": 11, "title": "gate visual", "body": "", "url": "u"});
     fs::write(dir.join("issue-11.json"), snapshot.to_string()).unwrap();
-    fs::write(
-        dir.join("02-plan.json"),
-        json!({"visual": visual}).to_string(),
-    )
-    .unwrap();
+    let plan = json!({
+        "session_id": ID, "worktree": "w", "branch": "b", "overview": "o",
+        "complexity": "simple", "visual": visual,
+    });
+    fs::write(dir.join("02-plan.json"), plan.to_string()).unwrap();
     (tmp, dir, TempDir::new().unwrap())
 }
 
@@ -59,7 +59,7 @@ fn log_rows(logs: &TempDir) -> Vec<Value> {
 #[test]
 fn missing_credentials_fall_back_to_pass_and_log_one_row() {
     // Arrange
-    let (repo, dir, logs) = repo(&["home", "settings"]);
+    let (repo, dir, logs) = repo(&["home", "/settings"]);
     fs::write(dir.join("shot-home.png"), PNG).unwrap();
     fs::write(dir.join("shot-settings.png"), PNG).unwrap();
 
@@ -72,7 +72,7 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
     assert_eq!(report["gate"], "visual");
     assert_eq!(report["decision"], "pass");
     assert_eq!(report["fallback"], true);
-    assert_eq!(report["proposal"], json!(["home", "settings"]));
+    assert_eq!(report["proposal"], json!(["home", "/settings"]));
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
     for key in [
@@ -107,4 +107,45 @@ fn missing_screenshot_exits_two_with_a_hint() {
     let err: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(err["error"].as_str().unwrap().contains("shot-settings.png"));
     assert!(err["hint"].as_str().unwrap().contains("re-spawn BUILD"));
+}
+
+#[test]
+fn empty_visual_passes_without_a_call_or_log_row() {
+    // Arrange
+    let (repo, _, logs) = repo(&[]);
+
+    // Act
+    let output = visual(&repo, &logs).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["decision"], "pass");
+    assert_eq!(report["fallback"], false);
+    assert!(fs::read_dir(logs.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn invalid_plan_exits_two_like_every_gate() {
+    // Arrange
+    let (repo, dir, logs) = repo(&[]);
+    fs::write(
+        dir.join("02-plan.json"),
+        json!({"visual": "home"}).to_string(),
+    )
+    .unwrap();
+
+    // Act
+    let output = visual(&repo, &logs).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(err["error"], "invalid");
+    assert!(
+        err["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hwo handoff check plan --session")
+    );
 }

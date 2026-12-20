@@ -12,15 +12,15 @@ use std::fs;
 use std::path::{Component, Path};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use super::{Report, ask, tier::issue_field};
-use crate::{Code, Outcome, session};
+use super::{Ctx, Report, issue_field};
+use crate::{Code, Outcome, clef};
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 1;
-/// `x-gate-rules.stop_threshold` ("same polarity"): a mechanical FAIL stands
-/// only if `verifiable` noul is at or below it; above, it softens.
+/// `x-gate-rules.stop_threshold` ("same polarity"): a mechanical FAIL softens
+/// only when both `verifiable` and `supported` nouls are above it.
 const STOP_THRESHOLD: f64 = 0.3;
 /// `x-gate-rules.disagreement_threshold`: noul at or below it on a mechanical
 /// pass, or on `supported`, is a disagreement surfaced at presentation.
@@ -29,6 +29,8 @@ const DISAGREEMENT_THRESHOLD: f64 = 0.3;
 const CONTEXT: usize = 2;
 /// Longest excerpt sent per anchor.
 const MAX_LINES: usize = 60;
+/// Anchors per request: two questions each, within Cloudflare's 64.
+const CHUNK: usize = clef::MAX_QUESTIONS / 2;
 
 /// `x-gate-rules.citation_gate.question`, verbatim.
 const VERIFIABLE: &str =
@@ -41,9 +43,6 @@ pub struct Args {
     /// JSON file {"claims": [{"anchor": "path:line[-end]", "claim": "...", "verified": bool}]}
     #[arg(long)]
     claims: String,
-    /// Session id; inferred when the cwd is inside .worktrees/<id>
-    #[arg(long)]
-    session: Option<u64>,
 }
 
 /// One citation and CHECK's mechanical verdict on it.
@@ -69,37 +68,51 @@ fn noul(answers: &Value, key: &str) -> Option<f64> {
     answers[key]["noul"].as_f64()
 }
 
-/// Numbered lines `start-2..=end+2` of a relative anchor inside `root`;
-/// `None` when the anchor does not parse, escapes `root` or cannot be read.
-fn excerpt(root: &Path, anchor: &str) -> Option<String> {
-    let (path, range) = anchor.rsplit_once(':')?;
-    let (start, end) = match range.split_once('-') {
-        Some((a, b)) => (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?),
-        None => (range.parse().ok()?, range.parse().ok()?),
+/// Numbered lines `start-2..=end+2` of a relative anchor inside the canonical `root`,
+/// `None` when the file cannot be read; `Err` when the anchor does not parse
+/// or resolves outside `root` (`..`, absolute or through a symlink).
+fn excerpt(root: &Path, anchor: &str) -> Result<Option<String>, &'static str> {
+    const FORMAT: &str = "not path:line or path:start-end";
+    const OUTSIDE: &str = "outside the worktree";
+    let (path, range) = anchor.rsplit_once(':').ok_or(FORMAT)?;
+    let (start, end) = range.split_once('-').unwrap_or((range, range));
+    let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) else {
+        return Err(FORMAT);
     };
-    let path = Path::new(path);
-    if start == 0 || end < start || !path.components().all(|c| matches!(c, Component::Normal(_))) {
-        return None;
+    if start == 0 || end < start {
+        return Err(FORMAT);
     }
+    let path = Path::new(path);
+    if !(path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(OUTSIDE);
+    }
+    let Ok(real) = root.join(path).canonicalize() else {
+        return Ok(None);
+    };
+    if !real.starts_with(root) {
+        return Err(OUTSIDE);
+    }
+    let Ok(text) = fs::read_to_string(real) else {
+        return Ok(None);
+    };
     let first = start.saturating_sub(CONTEXT).max(1);
     let last = (end + CONTEXT).min(first + MAX_LINES - 1);
-    let text = fs::read_to_string(root.join(path)).ok()?;
-    let lines: Vec<String> = text
-        .lines()
-        .enumerate()
+    let lines: Vec<String> = (text.lines().enumerate())
         .map(|(i, line)| (i + 1, line))
         .filter(|(n, _)| (first..=last).contains(n))
         .map(|(n, line)| format!("{n}: {line}"))
         .collect();
-    Some(lines.join("\n"))
+    Ok(Some(lines.join("\n")))
 }
 
-/// The batched request: per anchor, one `verifiable_<i>` and one `supported_<i>` noul.
-pub fn questions(claims: &[Claim], excerpts: &[Option<String>]) -> Value {
-    let state: Vec<Value> = claims
+/// An anchor sent to the judge: its claim index, the claim and its excerpt.
+type Sent<'a> = (usize, &'a Claim, Option<String>);
+
+/// One request: per anchor `i`, one `verifiable_<i>` and one `supported_<i>` noul.
+pub fn questions(sent: &[Sent]) -> Value {
+    let state: Vec<Value> = sent
         .iter()
-        .zip(excerpts)
-        .map(|(c, content)| {
+        .map(|(_, c, content)| {
             json!({
                 "anchor": c.anchor,
                 "claim": c.claim,
@@ -108,8 +121,8 @@ pub fn questions(claims: &[Claim], excerpts: &[Option<String>]) -> Value {
             })
         })
         .collect();
-    let mut questions = serde_json::Map::new();
-    for (i, c) in claims.iter().enumerate() {
+    let mut questions = Map::new();
+    for (i, c, _) in sent {
         let anchor = format!(" Anchor {i}: `{}`.", c.anchor);
         questions.insert(
             format!("verifiable_{i}"),
@@ -123,8 +136,29 @@ pub fn questions(claims: &[Claim], excerpts: &[Option<String>]) -> Value {
     json!({ "state": { "citations": state }, "questions": questions })
 }
 
-/// `fail` when any mechanical FAIL is unverified by the judge (`verifiable`
-/// noul at or below the stop threshold, or no answers); else `pass_with_notes`
+/// One request per 32 anchors, answers merged; any failed or incomplete
+/// request is the fallback reason.
+fn ask_all(ctx: &Ctx, sent: &[Sent]) -> Result<Value, String> {
+    let mut merged = Map::new();
+    for chunk in sent.chunks(CHUNK) {
+        let answers = ctx.ask(&questions(chunk))?;
+        let complete = chunk.iter().all(|(i, ..)| {
+            ["verifiable", "supported"]
+                .iter()
+                .all(|q| noul(&answers, &format!("{q}_{i}")).is_some())
+        });
+        if !complete {
+            return Err(
+                "answer lacks a `verifiable_<i>` and `supported_<i>` noul per anchor".into(),
+            );
+        }
+        merged.extend(answers.as_object().cloned().unwrap_or_default());
+    }
+    Ok(Value::Object(merged))
+}
+
+/// `fail` when any mechanical FAIL stands (`verifiable` or `supported` noul
+/// at or below the stop threshold, or no answers); else `pass_with_notes`
 /// when anchors disagree, else `pass`. The judge never creates a FAIL.
 pub fn decide(claims: &[Claim], answers: Option<&Value>) -> (&'static str, Vec<Value>) {
     let mut failed = false;
@@ -138,10 +172,12 @@ pub fn decide(claims: &[Claim], answers: Option<&Value>) -> (&'static str, Vec<V
                 "anchor": c.anchor, "mechanical": mechanical, "question": question, "noul": noul,
             }));
         };
-        match (c.verified, verifiable) {
-            (false, Some(n)) if n > STOP_THRESHOLD => flag("verifiable", n),
-            (false, _) => failed = true,
-            (true, Some(n)) if n <= DISAGREEMENT_THRESHOLD => flag("verifiable", n),
+        match (c.verified, verifiable, supported) {
+            (false, Some(v), Some(s)) if v > STOP_THRESHOLD && s > STOP_THRESHOLD => {
+                flag("verifiable", v);
+            }
+            (false, ..) => failed = true,
+            (true, Some(v), _) if v <= DISAGREEMENT_THRESHOLD => flag("verifiable", v),
             _ => {}
         }
         if let Some(n) = supported.filter(|n| *n <= DISAGREEMENT_THRESHOLD) {
@@ -170,32 +206,24 @@ fn load(path: &str) -> Result<Vec<Claim>, Outcome> {
     })
 }
 
-/// Runs `hwo gate citation`: one Clef call over every anchor, else fallback
-/// (the mechanical verdict stands); no call when there are no claims.
-pub fn run(args: &Args) -> Outcome {
-    let (_, session) = match session::resolve(args.session) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let claims = match load(&args.claims) {
-        Ok(claims) => claims,
-        Err(outcome) => return outcome,
-    };
-    let (answers, error) = if claims.is_empty() {
+/// Runs `hwo gate citation`: one Clef call per 32 anchors, else fallback
+/// (the mechanical verdict stands); rejected anchors are reported, not sent.
+pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
+    let claims = load(&args.claims)?;
+    let root =
+        (ctx.session.worktree.canonicalize()).unwrap_or_else(|_| ctx.session.worktree.clone());
+    let mut sent = Vec::new();
+    let mut rejected = Vec::new();
+    for (i, c) in claims.iter().enumerate() {
+        match excerpt(&root, &c.anchor) {
+            Ok(content) => sent.push((i, c, content)),
+            Err(reason) => rejected.push(json!({ "anchor": c.anchor, "reason": reason })),
+        }
+    }
+    let (answers, error) = if sent.is_empty() {
         (Value::Null, None)
     } else {
-        let excerpts: Vec<_> = claims
-            .iter()
-            .map(|c| excerpt(&session.worktree, &c.anchor))
-            .collect();
-        let required = |answers: &Value| {
-            (0..claims.len()).all(|i| noul(answers, &format!("verifiable_{i}")).is_some())
-        };
-        match ask(&questions(&claims, &excerpts)).and_then(|answers| {
-            required(&answers)
-                .then_some(answers)
-                .ok_or_else(|| "answer lacks a `verifiable_<i>` noul per anchor".to_string())
-        }) {
+        match ask_all(ctx, &sent) {
             Ok(answers) => (answers, None),
             Err(error) => (Value::Null, Some(error)),
         }
@@ -208,27 +236,26 @@ pub fn run(args: &Args) -> Outcome {
     };
     let (verdict, disagreements) = decide(&claims, judged);
     let row = json!({
-        "issue": issue_field(&session.issues()),
+        "issue": issue_field(&ctx.session.issues()),
         "verdict": verdict,
-        "gate_decision": verdict,
         "disagreements": disagreements,
         "wording_version": WORDING_VERSION,
     });
     Report {
         gate: "citation",
-        code: if verdict == "fail" {
-            Code::Decision
-        } else {
-            Code::Ok
-        },
+        stop: verdict == "fail",
         decision: verdict,
         proposal: json!(proposal),
         answers,
         error,
         disagreement: !disagreements.is_empty(),
-        extra: json!({ "verdict": verdict, "disagreements": disagreements }),
+        extra: json!({
+            "verdict": verdict,
+            "disagreements": disagreements,
+            "rejected_anchors": rejected,
+        }),
     }
-    .emit(row)
+    .emit(ctx, row)
 }
 
 #[cfg(test)]
@@ -277,7 +304,7 @@ mod tests {
     fn judge_softens_a_mechanical_fail_above_the_threshold() {
         // Arrange
         let claims = [claim("a.rs:1", false)];
-        let answers = json!({"verifiable_0": {"noul": 0.31}});
+        let answers = json!({"verifiable_0": {"noul": 0.31}, "supported_0": {"noul": 0.31}});
 
         // Act
         let (verdict, disagreements) = decide(&claims, Some(&answers));
@@ -285,6 +312,19 @@ mod tests {
         // Assert
         assert_eq!(verdict, "pass_with_notes");
         assert_eq!(disagreements[0]["mechanical"], "fail");
+    }
+
+    #[test]
+    fn an_unsupported_claim_keeps_a_mechanical_fail() {
+        // Arrange
+        let claims = [claim("main.rs:3", false)];
+        let answers = json!({"verifiable_0": {"noul": 0.96}, "supported_0": {"noul": 0.017}});
+
+        // Act
+        let (verdict, _) = decide(&claims, Some(&answers));
+
+        // Assert
+        assert_eq!(verdict, "fail");
     }
 
     #[test]
@@ -316,19 +356,35 @@ mod tests {
     #[test]
     fn questions_batch_both_nouls_per_anchor() {
         // Arrange
-        let claims = [claim("a.rs:1", false), claim("b.rs:2", true)];
+        let (a, b) = (claim("a.rs:1", false), claim("b.rs:2", true));
+        let sent = [(0, &a, Some("1: x".to_string())), (3, &b, None)];
 
         // Act
-        let body = questions(&claims, &[Some("1: x".to_string()), None]);
+        let body = questions(&sent);
 
         // Assert
         assert_eq!(body["questions"].as_object().unwrap().len(), 4);
-        let q = body["questions"]["verifiable_1"]["instructions"]
+        let q = body["questions"]["verifiable_3"]["instructions"]
             .as_str()
             .unwrap();
-        assert!(q.starts_with(VERIFIABLE) && q.ends_with("Anchor 1: `b.rs:2`."));
+        assert!(q.starts_with(VERIFIABLE) && q.ends_with("Anchor 3: `b.rs:2`."));
         assert_eq!(body["state"]["citations"][0]["mechanical"], "fail");
         assert_eq!(body["state"]["citations"][1]["content"], Value::Null);
+    }
+
+    #[test]
+    fn requests_stay_within_64_questions() {
+        // Arrange
+        let c = claim("a.rs:1", true);
+        let sent: Vec<Sent> = (0..33).map(|i| (i, &c, None)).collect();
+
+        // Act
+        let sizes: Vec<usize> = (sent.chunks(CHUNK))
+            .map(|chunk| questions(chunk)["questions"].as_object().unwrap().len())
+            .collect();
+
+        // Assert
+        assert_eq!(sizes, [64, 2]);
     }
 
     #[test]
@@ -337,30 +393,42 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let text: String = (1..=10).map(|n| format!("l{n}\n")).collect();
         fs::write(dir.path().join("f.rs"), text).unwrap();
+        let root = dir.path().canonicalize().unwrap();
 
         // Act / Assert
         assert_eq!(
-            excerpt(dir.path(), "f.rs:1").unwrap(),
+            excerpt(&root, "f.rs:1").unwrap().unwrap(),
             "1: l1\n2: l2\n3: l3"
         );
-        assert_eq!(excerpt(dir.path(), "f.rs:5-6").unwrap().lines().count(), 6);
+        assert_eq!(
+            excerpt(&root, "f.rs:5-6").unwrap().unwrap().lines().count(),
+            6
+        );
+        assert_eq!(excerpt(&root, "./f.rs:1"), excerpt(&root, "f.rs:1"));
+        assert_eq!(excerpt(&root, "gone.rs:1"), Ok(None));
     }
 
     #[test]
     fn excerpt_rejects_bad_or_escaping_anchors() {
         // Arrange
         let dir = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link.rs")).unwrap();
+        let root = dir.path().canonicalize().unwrap();
 
         // Act / Assert
-        for anchor in [
-            "f.rs",
-            "f.rs:0",
-            "f.rs:3-1",
-            "../f.rs:1",
-            "/etc/hosts:1",
-            "f.rs:1",
-        ] {
-            assert_eq!(excerpt(dir.path(), anchor), None, "{anchor}");
+        for anchor in ["f.rs", "f.rs:0", "f.rs:3-1", "f.rs:x"] {
+            assert_eq!(
+                excerpt(&root, anchor),
+                Err("not path:line or path:start-end")
+            );
+        }
+        for anchor in ["../f.rs:1", "/etc/hosts:1", "link.rs:1"] {
+            assert_eq!(
+                excerpt(&root, anchor),
+                Err("outside the worktree"),
+                "{anchor}"
+            );
         }
     }
 }

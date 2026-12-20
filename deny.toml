@@ -17,10 +17,3 @@ allow = [
   "Unicode-3.0",
   "CDLA-Permissive-2.0",
 ]
-
-[bans]
-multiple-versions = "allow"
-
-[sources]
-unknown-registry = "warn"
-unknown-git = "warn"
