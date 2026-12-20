@@ -2,16 +2,19 @@
 
 ## Project overview
 
-hwo is a single Rust binary used by coding agents (the coder skill) to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. Design and frozen conventions: `docs/SPEC.md`.
+hwo is a single Rust binary (edition 2024, crate `hwo`, no lib) used by coding agents (the coder skill) to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. Layout: `src/main.rs` holds clap derive, `Outcome` (JSON output and exit codes); `src/git.rs` the `git`/`gh` wrappers; `src/session.rs` session new/resume/list/clean and the session resolver; `src/handoff.rs` the stage structs, schemas and atomic write; `src/clef.rs` the Clef client and `hwo judge`; `src/log.rs` the decision log; `src/gates/mod.rs` the shared gate plumbing (`ask`, `Report::emit`) with one file per gate (`tier.rs`, `premise.rs`, `plan.rs`, `visual.rs`, `citation.rs`). CLI tests live in `tests/`, one file per command or gate. Design and frozen conventions: `docs/SPEC.md`.
 
 ## Stack & Commands
 
-```bash
-# build:  cargo build
-# test:   cargo test
-# lint:   cargo clippy --all-targets --profile ci -- -D warnings && cargo deny check advisories licenses
-# lint:   actionlint && zizmor --min-severity medium .github/workflows && bunx markdownlint-cli2 '**/*.md' && uvx reuse lint
+Rust stable (single crate, no workspace); clap 4 (derive), serde/serde_json, schemars, ureq 3, anyhow, base64, jiff, gethostname.
+
+```sh
+# build:  cargo build --release
+# test:   cargo test   (live Clef tests: cargo test -- --ignored, needs CLOUDFLARE_* credentials)
+# lint:   cargo clippy --all-targets --profile ci -- -D warnings && cargo fmt --check && cargo deny check advisories licenses
+# lint:   actionlint && zizmor --min-severity medium .github/workflows && bunx markdownlint-cli2 '**/*.md' && uvx --with charset-normalizer reuse lint
 # format: cargo fmt
+# run:    cargo run -- session list   (or handoff / gate / judge)
 ```
 
 ## Standards
@@ -41,6 +44,11 @@ hwo is a single Rust binary used by coding agents (the coder skill) to run sessi
 
 - Prefer Conventional Commits labels (`feat`, `fix`, `docs`, `chore`, `refactor`, `ci`, `test`, `perf`) plus domain (`dependencies`, `security`) and meta labels (`good first issue`, `help wanted`, `duplicate`, `invalid`, `question`, `wontfix`).
 - Theme-based milestones with due dates; close a milestone with its last issue and move carry-over to the current quarter.
+
+## Releases
+
+- Crate `hwo` is published on crates.io and distributed as prebuilt binaries via GitHub Releases and Homebrew (`clouatre-labs/homebrew-tap`, `Formula/hwo.rb`); SLSA provenance is shipped via `actions/attest-build-provenance` in `release.yml`.
+- Release versions live in `Cargo.toml`; bump and merge before tagging `vX.Y.Z`; release tags are immutable. The `release` job runs in the `release` GitHub Environment (required reviewer, `v*` tags only) and publishes via crates.io trusted publishing (OIDC).
 
 ## Do not
 

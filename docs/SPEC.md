@@ -48,8 +48,8 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 | Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
 | Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
 
-- Log lines carry `repo` (`owner/name` from the origin remote, else the top-level directory name). Each line is one `write` on a file opened with `O_APPEND`. The tier streak skip stays global across repos, as today.
-- Session id: Unix seconds; on collision (`git worktree add` fails because the path exists) increment and retry. No random source.
+- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names; `judge` logs one row with stage `judge` and its `normalized` list. The tier streak skip stays global across repos, as today.
+- Session id: Unix seconds; on collision (worktree path, session dir or branch taken, including after a lost `git worktree add` race) increment and retry. No random source.
 - Concurrency: `git worktree add` arbitrates sessions; handoff writes are atomic (temp file + `rename`). No lock files.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json`.
 
@@ -60,11 +60,15 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 | Command | Does |
 |---|---|
 | `hwo session new [--base main] [--issue N]...` | `git worktree prune`, `git fetch origin <base> --prune`, `git worktree add -b feat/session-<id>`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created |
-| `hwo session resume <id>` | reattaches worktree and branch as-is, never resets |
+| `hwo session resume [<id>]` | reattaches worktree and branch as-is, never resets |
 | `hwo session list` | id, worktree present, branch, phase and `pr_url` from progress |
-| `hwo session clean <id> [--purge]` | removes worktree and branch; refuses a dirty worktree or unmerged branch without `--force`; `--purge` also deletes the session dir |
+| `hwo session clean [<id>] [--force] [--purge] [--base main]` | removes worktree and branch; refuses (exit 1) a dirty worktree or unmerged branch without `--force`; `--purge` also deletes the session dir |
 
-Output of `new`: `{"session","worktree","branch","dir","issues"}`.
+Outputs:
+
+- `new` and `resume`: `{"session","worktree","branch","dir","issues"}`.
+- `list`: `{"sessions":[{"session","worktree","branch","phase","pr_url"}]}`; `worktree` is a bool, `branch` null when gone, `phase` the first phase in `00-progress.json` not marked `done` (`COMPLETE` when all are), `pr_url` null when absent.
+- `clean`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --state merged` finds its PR (squash merges).
 
 ### handoff
 
@@ -95,7 +99,7 @@ Each gate reads the session's handoffs, builds one Clef request from a fixed tem
 
 | Command | Inputs | Decisions (exit) |
 |---|---|---|
-| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); streak skip computed from the log |
+| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); adds `tier` and `judge_skipped`. Streak skip: the judge is skipped (never for `complex`) when the last 20 real-call tier rows (not skipped, not fallback) are all `confirm`. Fallback tie-break: the proposal stands, raised to `medium` (`escalate`) when the evidence exceeds the simple tier (`--files` > 1 or `--lines` >= 50); never overrides a judge answer |
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | `proceed`/`soften` (0), `stop` (1); fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-<name>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); one request per image; a missing screenshot exits 2; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
@@ -167,7 +171,7 @@ Rejected: tokio and reqwest (no concurrency needed), fs2 (unmaintained since 201
 
 Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance files, REUSE, commitlint, markdownlint), then copy the Rust pieces from furet (`rust-toolchain.toml`, `deny.toml`, CI and release workflows).
 
-Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet (crates.io trusted publishing, `brew install clouatre-labs/tap/hwo`). The name `hwo` is free on crates.io, GitHub and Homebrew.
+Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet (crates.io trusted publishing from the `release` GitHub Environment, required reviewer and `v*` tags only; `brew install clouatre-labs/tap/hwo`). crates.io trusted publishing can only be configured once the crate exists, so a placeholder `0.0.1` is published once by hand with an API token, as for furet. The name `hwo` is free on crates.io, GitHub and Homebrew.
 
 ## 7. Migration
 
