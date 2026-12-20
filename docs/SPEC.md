@@ -1,0 +1,179 @@
+# hwo specification
+
+Status: accepted for v0.1.0 implementation. Replaces `decisions-judge-mcp` in the coder skill; `furet` keeps PR review.
+
+## 1. Why
+
+Measured over 2,581 `judge` calls in pi session logs (`~/.pi/agent/sessions`):
+
+| Outcome | Calls | Share |
+|---|---|---|
+| Malformed arguments (bad JSON, wrong shape) | 264 | 10.2% |
+| `{fallback: true}` | 180 | 7.0% |
+| Total failures | 444 | 17.2% |
+
+About 100 of the fallbacks are also shape errors (choice without criteria, noul criteria, images map). The dominant failure is the LLM authoring question JSON. hwo removes that class: gates build questions from fixed templates; the agent passes flags and file paths only.
+
+Second gain: gate rules (thresholds, stop rules, streak skip, log lines) move from prose in `SKILL.md`, `gates.md` and `x-gate-rules` into tested code.
+
+## 2. Scope
+
+In: agent sessions on git worktrees, JSON handoffs between agents, Clef decision gates, a raw Clef passthrough.
+
+Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI and `gh` at session start.
+
+## 3. LLM-facing conventions
+
+- Shape: `hwo <noun> <verb>`; nouns `session`, `handoff`, `gate`, `judge`.
+- stdout: exactly one compact JSON object per command, nothing else.
+- stderr on error: one JSON object `{"error": "...", "hint": "<the exact fix>"}`; hints name the corrected command or field.
+- Exit codes:
+
+  | Code | Meaning | Agent action |
+  |---|---|---|
+  | 0 | ok / proceed | continue |
+  | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty or unmerged) | read `decision` or `error`, follow the skill rule |
+  | 2 | invalid input: bad flags (clap default), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body | fix per `hint` (missing handoff: re-spawn its author), rerun |
+  | 3 | environment unavailable: `git` or `gh` missing or failing; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
+
+- Gates never exit 3 for model problems, missing credentials included: they apply their own fallback rule and report `"fallback": true` with exit 0 or 1, as the skill does today. They exit 3 only when git is unavailable.
+- Session resolution: `--session <id>`, else inferred when the cwd is inside `.worktrees/<id>`. Delegates never pass paths they can infer.
+- Every `--help` ends with one runnable example.
+
+## 4. Storage (zero config, no locks)
+
+| Data | Location | Why |
+|---|---|---|
+| Worktree | `<repo>/.worktrees/<id>` | unchanged |
+| Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
+| Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
+
+- Log lines carry `repo` (`owner/name` from the origin remote, else the top-level directory name). Each line is one `write` on a file opened with `O_APPEND`. The tier streak skip stays global across repos, as today.
+- Session id: Unix seconds; on collision (`git worktree add` fails because the path exists) increment and retry. No random source.
+- Concurrency: `git worktree add` arbitrates sessions; handoff writes are atomic (temp file + `rename`). No lock files.
+- Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json`.
+
+## 5. Commands
+
+### session
+
+| Command | Does |
+|---|---|
+| `hwo session new [--base main] [--issue N]...` | `git worktree prune`, `git fetch origin <base> --prune`, `git worktree add -b feat/session-<id>`, creates the session dir, snapshots each issue via `gh issue view N --json number,title,body,url` first; a failed snapshot exits 3 before any worktree is created |
+| `hwo session resume <id>` | reattaches worktree and branch as-is, never resets |
+| `hwo session list` | id, worktree present, branch, phase and `pr_url` from progress |
+| `hwo session clean <id> [--purge]` | removes worktree and branch; refuses a dirty worktree or unmerged branch without `--force`; `--purge` also deletes the session dir |
+
+Output of `new`: `{"session","worktree","branch","dir","issues"}`.
+
+### handoff
+
+Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
+
+| Command | Does |
+|---|---|
+| `hwo handoff write <stage>` | reads stdin, validates, writes compact atomically, prints `{"path","stage"}` |
+| `hwo handoff check <stage>` | validates the file in place (agent wrote it directly) |
+| `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts |
+
+Validation is tolerant: required fields are type-checked, unknown fields are kept. Required fields start from what consumers read today and are finalized from `agents-shared/*.md` during implementation:
+
+| Stage | Required |
+|---|---|
+| scout | `recommendation`, `conventions`, `file_structure_summary`, `premise` |
+| guard | `recommendation`, `risk_analysis`, `warnings`, `issue_risk` |
+| plan | `session_id`, `worktree`, `branch`, `overview`, `complexity` (`simple`/`medium`/`complex`); the full key set when `complexity` is `medium` or `complex` |
+| build | `summary` |
+| check | `notes`, `issues`; `pr_url` optional |
+| progress | phase keys, `next_step`, `relay_count`, `relay_ready` |
+
+### gate
+
+Each gate reads the session's handoffs, builds one Clef request from a fixed template, applies its rule, appends one log line, and prints `{"gate","decision","proposal","answers","fallback","disagreement"}`.
+
+| Command | Inputs | Decisions (exit) |
+|---|---|---|
+| `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots | `confirm`/`promote`/`demote`/`hold`/`escalate` (0); streak skip computed from the log |
+| `hwo gate premise` | scout (+ guard) | `proceed`/`soften` (0), `stop` (1) |
+| `hwo gate plan` | plan + issue snapshot | `proceed` (0), `rework` (1); undeclared-facts advisory in output |
+| `hwo gate visual` | `plan.visual[]` + `shot-*.png` | `pass` (0), `defect` (1) with the flagged pages; one request per image |
+| `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass` (0), `fail` (1); the judge confirms or softens a mechanical FAIL, never creates one |
+
+Templates, thresholds and trigger patterns are Rust constants ported verbatim from `gates.md` and `x-gate-rules`, versioned by `WORDING_VERSION` (logged, as in furet). hwo becomes their single source; `x-gate-rules` is deleted from the skill.
+
+### judge
+
+`hwo judge [<file>|-] [--model clef|clef-2|clef-flash] [--image <path>]... [--timeout <s>]`
+
+- Input body `{state, questions}`; the shape normalizations and fix hints from `decisions-judge-mcp/schema.mjs` are ported. Each applied normalization is listed in `normalized` (output and log), so the malformed-call metric stays measurable.
+- Images are positional, matching the API's `images[]` array: questions refer to "image 1", "image 2" in `--image` order. No name map, which removes the "images map" error class.
+- Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3).
+- For ad-hoc decisions; replaces the `judge` rule in the global `AGENTS.md`.
+
+### Clef client (shared by gate and judge)
+
+- `POST https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/<model>`, bearer `CLOUDFLARE_API_TOKEN`; body `{model, state, questions[, images]}` with `model` always injected (required by all three models); `--model` > `HWO_MODEL` > `clef-2`.
+- Timeout 30 s (60 s with images). Retries: 2, on 429 and transport errors only, honoring `Retry-After` (capped at 10 s). 401/403/4xx fail fast.
+- The REST response `{result, success, errors, messages}` is unwrapped to `result.{answers, model, usage}`; `success: false` or a non-empty `errors` becomes the fallback `error` text.
+- Images: PNG/JPEG/WebP data URLs, no remote URLs. Limits checked per model before the request:
+
+  | Model | Max images | Per image | Total decoded |
+  |---|---|---|---|
+  | clef, clef-flash | 4 | 4 MiB, 16 MP | 8 MiB |
+  | clef-2 | 32 (12 when each image gets its own question) | not documented | 16 MiB |
+
+  Byte limits only; the megapixel limit and the documented 13 MiB body limit are left to the API (decisions-judge-mcp verified in 2026-12 that Cloudflare accepts larger bodies). `gate visual` sends one image per request: no positional references, no batching, only the per-image limits apply. clef-2 is sensitive to image order and picks a wrong image when no abstention option exists, so `judge --help` tells authors to add a `none` option to any choice across images.
+- Token and account id redacted from every error string.
+
+## 6. Architecture
+
+One binary crate, about 1.5k lines, no async.
+
+```text
+src/main.rs        clap derive, JSON output, exit codes
+src/git.rs         std::process::Command wrappers for git and gh
+src/session.rs     new, resume, list, clean
+src/handoff.rs     stage structs (serde + schemars), atomic write
+src/clef.rs        request, retry, redaction
+src/log.rs         jsonl append, streak query
+src/gates/{tier,premise,plan,visual,citation}.rs
+```
+
+Gate logic is pure functions (`propose`, `questions`, `decide`) tested without network, the same as `furet/src/decision.rs`.
+
+### Dependencies (latest stable, verified on crates.io 2026-12-19)
+
+| Crate | Version | Use |
+|---|---|---|
+| clap | 4.6 (derive) | CLI; "did you mean" suggestions help LLMs |
+| serde | 1.0.230 | types |
+| serde_json | 1.0.157 | I/O |
+| schemars | 1.2.3 (JSON Schema 2020-12) | `handoff schema` |
+| ureq | 3.6 (json; default rustls with aws-lc-rs + gzip) | blocking HTTPS, same as furet |
+| anyhow | 1.0.105 | errors (application) |
+| base64 | 0.23 | image data URLs |
+| jiff | 1.1.1 (`default-features = false`, `std`, which implies `alloc`) | ISO-8601 timestamps; no tz database |
+| gethostname | 1.1 | log file name |
+
+Dev: `assert_cmd` 2.2, `tempfile` 3.27 (integration tests on a temp git repo).
+
+Rejected: tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; no locks needed), thiserror (no library), jsonschema (serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
+
+Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance files, REUSE, commitlint, markdownlint), then copy the Rust pieces from furet (`rust-toolchain.toml`, `deny.toml`, CI and release workflows).
+
+Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet (crates.io trusted publishing, `brew install clouatre-labs/tap/hwo`). The name `hwo` is free on crates.io, GitHub and Homebrew.
+
+## 7. Migration
+
+1. **hwo v0.1:** `session`, `handoff`, `judge`, `gate tier`. Then the coder skill PR: setup block, handoff validation and the tier gate call hwo.
+2. **hwo v0.2:** `gate premise|plan|visual|citation`. Then a skill PR that deletes `gates.md` payloads and `x-gate-rules`.
+3. **Consumers:** `extensions/coder-relay` and `scripts/pi-coder-stats.py` read the new session dir; `coder-stats.sh` and `figures/` read the new log path; copy the old `coder-log/<host>.jsonl` into the new log once.
+4. **Decommission:** remove the `decisions-judge` MCP entry from client configs in dotfiles, `npm deprecate decisions-judge-mcp`, archive the repo.
+
+Validation of the cut-over: rerun the pi-log failure count above on sessions after step 1; target near 0% malformed calls.
+
+## 8. Open items
+
+- Exact citation gate input (`--claims` file shape) from `x-gate-rules.citation_gate` and `agents-shared/coder-check.md`.
+- Final required fields per stage, read from `agents-shared/*.md`.
+- Verify live that clef-2 resolves "image N" references by `images[]` order (one red/blue PNG probe, as in decisions-judge-mcp#163); this affects multi-image `judge` calls only.
