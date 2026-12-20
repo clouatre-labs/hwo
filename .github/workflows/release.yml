@@ -127,15 +127,15 @@ jobs:
         with:
           pattern: dist-*
           merge-multiple: true
-          path: dist
+          path: ${{ runner.temp }}/dist # outside the checkout: cargo publish rejects untracked files
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*
+          subject-path: ${{ runner.temp }}/dist/*
 
       - name: Create GitHub Release
-        run: gh release create "$TAG" --verify-tag --generate-notes --title "hwo $TAG" dist/*
+        run: gh release create "$TAG" --verify-tag --generate-notes --title "hwo $TAG" "$RUNNER_TEMP"/dist/*
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
