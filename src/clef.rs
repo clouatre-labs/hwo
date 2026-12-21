@@ -79,12 +79,15 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
         }
     };
     let result = Clef::new(model).call(&body, args.timeout.map(Duration::from_secs));
-    let row = json!({
+    let mut row = json!({
         "stage": "judge",
         "model": model,
         "normalized": normalized,
         "fallback": result.is_err(),
     });
+    if let Err(error) = &result {
+        row["error"] = json!(error);
+    }
     let (code, mut out) = match result {
         Ok(mut out) => {
             out["normalized"] = json!(normalized);
