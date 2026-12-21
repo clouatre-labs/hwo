@@ -24,8 +24,8 @@ pkg-url = "{ repo }/releases/download/v{ version }/hwo-{ version }-{ target }{ a
 bin-dir = "hwo-{ target }/hwo"
 
 [dev-dependencies]
-assert_cmd = "2.2"
-tempfile = "3.27"
+assert_cmd = "=2.2.2"
+tempfile = "=3.27.0"
 
 [profile.ci]
 inherits = "dev"
