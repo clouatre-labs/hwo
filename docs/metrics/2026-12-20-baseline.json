@@ -1,0 +1,116 @@
+{
+  "by_kind": {
+    "adhoc": {
+      "calls": 2015,
+      "failed": 409,
+      "fallback": 231,
+      "malformed": 178,
+      "no_result": 1,
+      "ok": 1605,
+      "with_images": 367
+    },
+    "gate": {
+      "calls": 773,
+      "failed": 24,
+      "fallback": 7,
+      "malformed": 17,
+      "no_result": 0,
+      "ok": 749,
+      "with_images": 0
+    },
+    "unparsed": {
+      "calls": 62,
+      "failed": 61,
+      "fallback": 0,
+      "malformed": 61,
+      "no_result": 1,
+      "ok": 0,
+      "with_images": 0
+    }
+  },
+  "by_model": {
+    "clef": 740,
+    "clef-2": 4,
+    "clef-flash": 2,
+    "jev-1.13.0": 127,
+    "jev-1.14.0": 1485,
+    "unknown": 385
+  },
+  "by_month": {
+    "2026-10": {
+      "calls": 466,
+      "failed": 57,
+      "fallback": 21,
+      "malformed": 36,
+      "no_result": 0,
+      "ok": 409
+    },
+    "2026-11": {
+      "calls": 1479,
+      "failed": 265,
+      "fallback": 113,
+      "malformed": 152,
+      "no_result": 2,
+      "ok": 1212
+    },
+    "2026-12": {
+      "calls": 905,
+      "failed": 172,
+      "fallback": 104,
+      "malformed": 68,
+      "no_result": 0,
+      "ok": 733
+    }
+  },
+  "by_source": {
+    "claude": {
+      "calls": 474,
+      "failed": 67,
+      "fallback": 66,
+      "malformed": 1,
+      "no_result": 0,
+      "ok": 407
+    },
+    "pi": {
+      "calls": 2376,
+      "failed": 427,
+      "fallback": 172,
+      "malformed": 255,
+      "no_result": 2,
+      "ok": 1947
+    }
+  },
+  "fallback_cause_by_kind": {
+    "adhoc": {
+      "config": 4,
+      "model_or_network": 60,
+      "other": 1,
+      "shape": 166
+    },
+    "gate": {
+      "config": 1,
+      "model_or_network": 3,
+      "shape": 3
+    }
+  },
+  "generated": "2026-12-20",
+  "mode": "baseline",
+  "months": [
+    "2026-10",
+    "2026-12"
+  ],
+  "share": {
+    "failed": 17.3,
+    "fallback": 8.4,
+    "malformed": 9.0,
+    "no_result": 0.1
+  },
+  "totals": {
+    "calls": 2850,
+    "failed": 494,
+    "fallback": 238,
+    "malformed": 256,
+    "no_result": 2,
+    "ok": 2354
+  }
+}

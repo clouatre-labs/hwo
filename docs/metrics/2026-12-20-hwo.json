@@ -1,0 +1,62 @@
+{
+  "by_model": {
+    "clef-2": 10
+  },
+  "by_stage": {
+    "citation": {
+      "fallback": 0,
+      "rows": 3
+    },
+    "handoff": {
+      "fallback": 0,
+      "rows": 42
+    },
+    "judge": {
+      "fallback": 0,
+      "rows": 20
+    },
+    "plan_completeness": {
+      "fallback": 0,
+      "rows": 6
+    },
+    "premise": {
+      "fallback": 0,
+      "rows": 4
+    },
+    "tier": {
+      "fallback": 0,
+      "rows": 7
+    }
+  },
+  "excluded_repos_count": 1,
+  "gate_decisions": {
+    "plan_completeness": {
+      "proceed": 6
+    },
+    "premise": {
+      "proceed": 4
+    },
+    "tier": {
+      "confirm": 5,
+      "hold": 1,
+      "promote": 1
+    }
+  },
+  "generated": "2026-12-20",
+  "handoff": {
+    "checks": 42,
+    "ok": 39
+  },
+  "judge": {
+    "calls": 20,
+    "fallback": 0,
+    "normalized": 1,
+    "rejected": 10
+  },
+  "mode": "hwo",
+  "months": [
+    "2026-12",
+    "2026-12"
+  ],
+  "rows": 82
+}

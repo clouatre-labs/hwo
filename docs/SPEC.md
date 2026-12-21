@@ -4,15 +4,21 @@ Status: accepted; implemented through v0.2.6. Replaces `decisions-judge-mcp` in 
 
 ## 1. Why
 
-Measured over 2,581 `judge` calls in pi session logs (`~/.pi/agent/sessions`):
+Measured over 2,850 `decisions-judge` calls (2026-10 to 2026-12) in pi session logs and Claude Code transcripts, from the snapshot `docs/metrics/2026-12-20-baseline.json`; method and rerun command in [docs/metrics](metrics/README.md):
 
 | Outcome | Calls | Share |
 |---|---|---|
-| Malformed arguments (bad JSON, wrong shape) | 264 | 10.2% |
-| `{fallback: true}` | 180 | 7.0% |
-| Total failures | 444 | 17.2% |
+| Malformed arguments (bad JSON, wrong shape) | 256 | 9.0% |
+| `{fallback: true}` | 238 | 8.4% |
+| Total failures | 494 | 17.3% |
 
-About 100 of the fallbacks are also shape errors (choice without criteria, noul criteria, images map). The dominant failure is the LLM authoring question JSON. hwo removes that class: gates build questions from fixed templates; the agent passes flags and file paths only.
+| Kind | Calls | Failed | Rate |
+|---|---|---|---|
+| Gate-shaped (tier, premise, plan) | 773 | 24 | 3.1% |
+| Ad-hoc questions | 2,015 | 409 | 20.3% |
+| Unparsed (`questions` not a map) | 62 | 61 | 98.4% |
+
+169 of the fallbacks are also shape errors (choice without criteria, noul criteria, images map), so 425 of the 494 failures (86%) come from the LLM authoring question JSON. hwo removes that class for gates: they build questions from fixed templates; the agent passes flags and file paths only. Ad-hoc `hwo judge` bodies stay LLM-authored: the ported shape normalizations repair and log them, without removing the class.
 
 Second gain: gate rules (thresholds, stop rules, streak skip, log lines) move from prose in `SKILL.md`, `gates.md` and `x-gate-rules` into tested code.
 
