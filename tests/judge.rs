@@ -26,8 +26,16 @@ fn json_line(bytes: &[u8]) -> Value {
 
 #[test]
 fn missing_credentials_print_fallback_and_exit_three() {
-    // Arrange / Act
-    let output = judge_offline().arg("-").write_stdin(BODY).output().unwrap();
+    // Arrange
+    let logs = tempfile::tempdir().unwrap();
+
+    // Act
+    let output = judge_offline()
+        .env("HWO_LOG_DIR", logs.path())
+        .arg("-")
+        .write_stdin(BODY)
+        .output()
+        .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(3));
@@ -39,6 +47,10 @@ fn missing_credentials_print_fallback_and_exit_three() {
             .unwrap()
             .contains("CLOUDFLARE_API_TOKEN")
     );
+    let rows = log_rows(logs.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["fallback"], true);
+    assert_eq!(rows[0]["error"], body["error"]);
 }
 
 #[test]
@@ -367,6 +379,7 @@ fn rejected_body_is_logged() {
             .unwrap()
             .contains("not valid JSON")
     );
+    assert!(rows[0].get("error").is_none());
 }
 
 #[test]

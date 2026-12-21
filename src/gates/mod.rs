@@ -220,10 +220,15 @@ impl Report {
         (if self.stop { Code::Decision } else { Code::Ok }, out)
     }
 
-    /// Appends `row` (with `stage` and `fallback`) to the log, then prints the report.
+    /// Appends `row` (with `stage`, `model`, `fallback` and any fallback `error`) to the log,
+    /// then prints the report.
     fn emit(self, ctx: &Ctx, mut row: Value) -> Result<Outcome, Outcome> {
         row["stage"] = json!(self.gate);
+        row["model"] = json!(ctx.clef.model);
         row["fallback"] = json!(self.error.is_some());
+        if let Some(error) = &self.error {
+            row["error"] = json!(error);
+        }
         let logged = log::append(row, Some(&ctx.repo));
         let (code, mut out) = self.output();
         if let Err(e) = logged {

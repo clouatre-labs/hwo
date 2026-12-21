@@ -94,6 +94,9 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     }
     assert_eq!(rows[0]["stage"], "tier");
     assert_eq!(rows[0]["issue"], 7);
+    assert_eq!(rows[0]["model"], "clef-2");
+    let error = rows[0]["error"].as_str().unwrap();
+    assert!(error.contains("CLOUDFLARE_API_TOKEN"), "{error}");
 }
 
 #[test]
@@ -120,7 +123,10 @@ fn confirm_streak_skips_the_judge() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["judge_skipped"], true);
     assert_eq!(report["fallback"], false);
-    assert_eq!(log_rows(&logs).len(), 21);
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 21);
+    assert!(rows[20]["model"].is_string());
+    assert!(rows[20].get("error").is_none());
 }
 
 #[test]
