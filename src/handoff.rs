@@ -219,8 +219,7 @@ mod types {
     pub enum Complexity {
         #[default]
         Simple,
-        Medium,
-        Complex,
+        Full,
     }
 
     #[derive(Default, JsonSchema, Deserialize)]
@@ -229,9 +228,9 @@ mod types {
         total_max: u64,
     }
 
-    // `complexity` and the medium/complex-only fields below default when absent (the
+    // `complexity` and the full-tier fields below default when absent (the
     // simple tier); `validate` re-checks them against `PLAN_FULL_KEYS` when `complexity`
-    // is `medium` or `complex` (not a doc comment: schemars reads `///` into the schema).
+    // is `full` (not a doc comment: schemars reads `///` into the schema).
     /// 02-plan.json, written by the orchestrator; the simple tier writes the first four fields only.
     #[derive(JsonSchema, Deserialize)]
     pub struct Plan {
@@ -324,7 +323,7 @@ mod types {
     }
 }
 
-/// Plan keys required when `complexity` is `medium` or `complex`.
+/// Plan keys required when `complexity` is `full`.
 const PLAN_FULL_KEYS: [&str; 11] = [
     "files",
     "visual",
@@ -352,10 +351,10 @@ pub fn schema(stage: Stage) -> Value {
     .to_value();
     strip(&mut schema);
     if stage == Stage::Plan {
-        // The simple tier writes the first four fields; medium and complex require the rest.
+        // The simple tier writes the first four fields; full requires the rest.
         schema["required"] = json!(["session_id", "worktree", "branch", "overview"]);
         schema["if"] = json!({
-            "properties": {"complexity": {"enum": ["medium", "complex"]}},
+            "properties": {"complexity": {"const": "full"}},
             "required": ["complexity"],
         });
         schema["then"] = json!({ "required": PLAN_FULL_KEYS });
@@ -364,7 +363,7 @@ pub fn schema(stage: Stage) -> Value {
 }
 
 /// Drops keys delegates do not need (`title`, `format`, `items: true`,
-/// `additionalProperties: true`, `default` added by the Plan medium/complex
+/// `additionalProperties: true`, `default` added by the Plan full-tier
 /// fields' `#[serde(default)]`), so delegates read fewer tokens.
 fn strip(schema: &mut Value) {
     if let Some(map) = schema.as_object_mut() {
@@ -375,8 +374,7 @@ fn strip(schema: &mut Value) {
 
 /// Validate a handoff body by deserializing it into the stage's type; returns it
 /// with a check verdict normalized, or the failing field as a `(path, reason)` pair,
-/// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the medium or
-/// complex tier.
+/// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the full tier.
 pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, String)>> {
     let mut value = value.clone();
     if stage == Stage::Check {
@@ -442,18 +440,14 @@ fn path_error(err: serde_path_to_error::Error<serde_json::Error>) -> (String, St
     (full, message)
 }
 
-/// Every `PLAN_FULL_KEYS` entry absent from `value`, when `complexity` is `medium`
-/// or `complex`; empty for the simple tier or a non-object body (the generic
+/// Every `PLAN_FULL_KEYS` entry absent from `value`, when `complexity` is `full`;
+/// empty for the simple tier or a non-object body (the generic
 /// deserialize error already covers that).
 fn missing_plan_keys(value: &Value) -> Vec<(String, String)> {
     let Some(object) = value.as_object() else {
         return Vec::new();
     };
-    let medium_or_complex = matches!(
-        object.get("complexity").and_then(Value::as_str),
-        Some("medium" | "complex")
-    );
-    if !medium_or_complex {
+    if object.get("complexity").and_then(Value::as_str) != Some("full") {
         return Vec::new();
     }
     PLAN_FULL_KEYS
@@ -764,8 +758,8 @@ mod tests {
             ),
             (
                 Stage::Plan,
-                |v| v["complexity"] = json!("tiny"),
-                "complexity: unknown variant `tiny`",
+                |v| v["complexity"] = json!("medium"),
+                "complexity: unknown variant `medium`",
             ),
             (
                 Stage::Build,
@@ -810,10 +804,10 @@ mod tests {
     }
 
     #[test]
-    fn medium_plan_lists_every_missing_full_key() {
+    fn full_plan_lists_every_missing_full_key() {
         // Arrange
         let mut input = minimal(Stage::Plan);
-        input["complexity"] = json!("medium");
+        input["complexity"] = json!("full");
         input["steps"] = json!([{"do": "x"}]);
 
         // Act
@@ -830,10 +824,10 @@ mod tests {
     }
 
     #[test]
-    fn complex_plan_with_every_full_key_passes() {
+    fn full_plan_with_every_full_key_passes() {
         // Arrange
         let mut input = minimal(Stage::Plan);
-        input["complexity"] = json!("complex");
+        input["complexity"] = json!("full");
         for key in PLAN_FULL_KEYS {
             input[key] = match key {
                 "test_strategy" | "tooling" => json!({}),

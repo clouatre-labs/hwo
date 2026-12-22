@@ -53,7 +53,7 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     let (repo, logs) = repo();
     let args = [
         "--proposed",
-        "medium",
+        "full",
         "--files",
         "3",
         "--lines",
@@ -70,7 +70,7 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["gate"], "tier");
     assert_eq!(report["decision"], "confirm");
-    assert_eq!(report["tier"], "medium");
+    assert_eq!(report["tier"], "full");
     assert_eq!(report["fallback"], true);
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
@@ -81,12 +81,9 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
         "issue",
         "tier",
         "proposed_tier",
-        "confidence",
-        "margin",
-        "probabilities",
+        "noul",
         "gate_decision",
         "fallback",
-        "judge_skipped",
         "repo",
         "wording_version",
     ] {
@@ -97,62 +94,6 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     assert_eq!(rows[0]["model"], "clef-2");
     let error = rows[0]["error"].as_str().unwrap();
     assert!(error.contains("CLOUDFLARE_API_TOKEN"), "{error}");
-}
-
-#[test]
-fn confirm_streak_skips_the_judge() {
-    // Arrange
-    let (repo, logs) = repo();
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let host = host.split('.').next().unwrap().to_string();
-    let row = json!({"stage": "tier", "gate_decision": "confirm", "fallback": false}).to_string();
-    let log = format!("{}\n", [row.as_str(); 20].join("\n"));
-    fs::write(logs.path().join(format!("{host}.jsonl")), log).unwrap();
-
-    // Act
-    let output = tier(
-        &repo,
-        &logs,
-        &["--proposed", "simple", "--files", "1", "--lines", "5"],
-    )
-    .output()
-    .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["judge_skipped"], true);
-    assert_eq!(report["fallback"], false);
-    let rows = log_rows(&logs);
-    assert_eq!(rows.len(), 21);
-    assert!(rows[20]["model"].is_string());
-    assert!(rows[20].get("error").is_none());
-}
-
-#[test]
-fn streak_reads_only_the_end_of_a_large_log() {
-    // Arrange: 1 MiB of older rows, then 20 confirms
-    let (repo, logs) = repo();
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let host = host.split('.').next().unwrap().to_string();
-    let old = json!({"stage": "tier", "gate_decision": "promote", "pad": "x".repeat(1000)});
-    let row = json!({"stage": "tier", "gate_decision": "confirm", "fallback": false});
-    let mut log = format!("{old}\n").repeat(1024);
-    log.push_str(&format!("{row}\n").repeat(20));
-    fs::write(logs.path().join(format!("{host}.jsonl")), log).unwrap();
-
-    // Act
-    let output = tier(
-        &repo,
-        &logs,
-        &["--proposed", "medium", "--files", "3", "--lines", "80"],
-    )
-    .output()
-    .unwrap();
-
-    // Assert
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["judge_skipped"], true);
 }
 
 #[test]

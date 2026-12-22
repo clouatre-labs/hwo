@@ -34,10 +34,8 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Gate {
-    /// Validate a proposed tier (simple, medium, complex) with one Clef call
-    #[command(
-        after_help = "Example: hwo gate tier --proposed medium --files 3 --lines 40 --issue 7"
-    )]
+    /// Validate a proposed tier (simple or full) with one Clef noul call
+    #[command(after_help = "Example: hwo gate tier --proposed full --files 3 --lines 40 --issue 7")]
     Tier(tier::Args),
     /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
     #[command(after_help = "Example: hwo gate premise --session 1766100000")]

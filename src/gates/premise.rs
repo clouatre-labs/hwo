@@ -26,7 +26,7 @@ const QUESTION: &str = "Is the issue's premise consistent with this evidence?";
 const DIRECTION: &str = "Which direction does the evidence support?";
 const PROCEED: &str = "premise sound";
 const DEVIATE: &str = "a materially better mechanism or outcome exists";
-/// `issue_risk` when GUARD did not run (medium tier).
+/// `issue_risk` when GUARD did not run.
 const NONE_FOUND: &str = "none found";
 
 /// Premise verdict, scout's or post-softening.
@@ -131,7 +131,7 @@ pub fn fallback(proposed: Verdict) -> (Verdict, &'static str) {
 }
 
 /// Runs `hwo gate premise`: one Clef call, else fallback; `stop` exits 1.
-/// Scout is required; guard is optional (absent at medium tier).
+/// Scout is required; guard is optional (absent when GUARD did not run).
 pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let scout = ctx.require(Stage::Scout)?;
     let guard = ctx.handoff(Stage::Guard)?;
