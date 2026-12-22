@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
 use std::fs;
+use std::path::Path;
 use std::process::Command as Std;
 
 use assert_cmd::Command;
@@ -45,6 +46,81 @@ fn log_rows(logs: &TempDir) -> Vec<Value> {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+/// `hwo gate tier` from an explicit cwd, offline, logging into `logs`.
+fn tier_in(cwd: &Path, logs: &TempDir, args: &[&str]) -> Command {
+    let mut cmd = Command::cargo_bin("hwo").unwrap();
+    cmd.current_dir(cwd)
+        .args(["gate", "tier"])
+        .args(args)
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env("HWO_LOG_DIR", logs.path());
+    cmd
+}
+
+#[test]
+fn gate_with_explicit_session_resolves_from_a_git_dir_cwd() {
+    // Arrange: the session dir itself, deep inside `.git` where `--show-toplevel` fails
+    let (repo, logs) = repo();
+    let cwd = repo.path().join(".git/hwo").join(ID);
+    let args = [
+        "--session",
+        ID,
+        "--proposed",
+        "full",
+        "--files",
+        "3",
+        "--lines",
+        "40",
+        "--issue",
+        "7",
+    ];
+
+    // Act
+    let output = tier_in(&cwd, &logs, &args).output().unwrap();
+
+    // Assert: the session's own metadata resolves the repo; the gate runs and logs
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["gate"], "tier");
+    assert_eq!(report["decision"], "confirm");
+    assert_eq!(report["tier"], "full");
+    assert_eq!(log_rows(&logs).len(), 1);
+}
+
+#[test]
+fn gate_without_session_from_a_git_dir_cwd_names_the_cause() {
+    // Arrange: `.git` is not a worktree and no `--session` is given
+    let (repo, logs) = repo();
+    let cwd = repo.path().join(".git");
+    let args = [
+        "--proposed",
+        "full",
+        "--files",
+        "3",
+        "--lines",
+        "40",
+        "--issue",
+        "7",
+    ];
+
+    // Act
+    let output = tier_in(&cwd, &logs, &args).output().unwrap();
+
+    // Assert: exit 2, the cause is the cwd (not git), and the hint offers --session
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("not inside .worktrees"),
+        "{err}"
+    );
+    assert!(err["hint"].as_str().unwrap().contains("--session"), "{err}");
 }
 
 #[test]
