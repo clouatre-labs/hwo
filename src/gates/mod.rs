@@ -5,9 +5,9 @@
 //! the shared call, fallback, log and output live here.
 
 mod citation;
-mod guard;
 mod plan;
 mod premise;
+mod risk;
 mod tier;
 mod visual;
 
@@ -38,9 +38,9 @@ enum Gate {
     /// Validate a proposed tier (simple or full) with one Clef noul call
     #[command(after_help = "Example: hwo gate tier --proposed full --files 3 --lines 40 --issue 7")]
     Tier(tier::Args),
-    /// Decide whether to run GUARD after SCOUT using risk floor + Clef score
-    #[command(after_help = "Example: hwo gate guard --session 1766100000")]
-    Guard(guard::Args),
+    /// Score SCOUT risk to decide whether to run GUARD before PLAN
+    #[command(after_help = "Example: hwo gate risk --session 1766100000")]
+    Risk(risk::Args),
     /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
     #[command(after_help = "Example: hwo gate premise --session 1766100000")]
     Premise,
@@ -63,7 +63,7 @@ pub fn run(args: Args) -> Outcome {
     };
     match args.gate {
         Gate::Tier(args) => tier::run(&ctx, &args),
-        Gate::Guard(args) => guard::run(&ctx, &args),
+        Gate::Risk(args) => risk::run(&ctx, &args),
         Gate::Premise => premise::run(&ctx),
         Gate::Plan(args) => plan::run(&ctx, &args),
         Gate::Visual => visual::run(&ctx),

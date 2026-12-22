@@ -364,12 +364,12 @@ fn guard_floor_triggers_without_credentials_and_fallback_fails_safe() {
     .unwrap();
 
     // Act: floor fires without calling Clef
-    let output = gate_cmd(&repo, &logs, "guard", &[]).output().unwrap();
+    let output = gate_cmd(&repo, &logs, "risk", &[]).output().unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["gate"], "guard");
+    assert_eq!(report["gate"], "risk");
     assert_eq!(report["run_guard"], true);
     assert_eq!(report["fallback"], false);
     assert_eq!(report["floor_reasons"], json!(["complex_approach"]));
@@ -390,7 +390,7 @@ fn guard_floor_triggers_without_credentials_and_fallback_fails_safe() {
         .to_string(),
     )
     .unwrap();
-    let output = gate_cmd(&repo, &logs, "guard", &[]).output().unwrap();
+    let output = gate_cmd(&repo, &logs, "risk", &[]).output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["run_guard"], true);

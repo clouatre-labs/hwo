@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! `hwo gate guard` (SPEC §5).
+//! `hwo gate risk` (SPEC §5).
 //!
 //! Post-`SCOUT` gate deciding whether to run `coder-guard`: deterministic
 //! scout-structural `risk_floor` first, otherwise a 4-level Clef `score`
@@ -90,7 +90,7 @@ pub fn decide(score: f64) -> (bool, &'static str) {
     }
 }
 
-/// Runs `hwo gate guard`: structural `risk_floor` first, else one Clef `score` call
+/// Runs `hwo gate risk`: structural `risk_floor` first, else one Clef `score` call
 /// (failing safe to `run_guard`).
 pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let scout = ctx.require(Stage::Scout)?;
@@ -122,7 +122,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         "wording_version": WORDING_VERSION,
     });
     Report {
-        gate: "guard",
+        gate: "risk",
         stop: false,
         decision,
         proposal: json!("scout"),
