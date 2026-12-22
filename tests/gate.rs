@@ -53,7 +53,7 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     let (repo, logs) = repo();
     let args = [
         "--proposed",
-        "medium",
+        "full",
         "--files",
         "3",
         "--lines",

@@ -29,7 +29,7 @@ const FULL_CRITERION: &str =
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Tier proposed (`simple` or `full`; `medium` and `complex` alias to `full`)
+    /// Tier proposed (`simple` or `full`)
     #[arg(long, value_enum)]
     proposed: Tier,
     /// Files changed (evidence)
@@ -43,12 +43,11 @@ pub struct Args {
     issues: Vec<u64>,
 }
 
-/// The binary tier (`medium` and `complex` alias to `full`).
+/// The binary tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     Simple,
-    #[value(alias = "medium", alias = "complex")]
     Full,
 }
 
@@ -177,8 +176,6 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
 
 #[cfg(test)]
 mod tests {
-    use clap::ValueEnum;
-
     use super::*;
 
     #[test]
@@ -189,13 +186,6 @@ mod tests {
         assert_eq!(decide(Tier::Simple, 1, 10, 0.749), (Tier::Full, "escalate"));
         assert_eq!(decide(Tier::Simple, 2, 10, 0.99), (Tier::Full, "escalate"));
         assert_eq!(decide(Tier::Simple, 1, 50, 0.99), (Tier::Full, "escalate"));
-    }
-
-    #[test]
-    fn cli_aliases_map_medium_and_complex_to_full() {
-        // Arrange / Act / Assert
-        assert_eq!(Tier::from_str("medium", false).unwrap(), Tier::Full);
-        assert_eq!(Tier::from_str("complex", false).unwrap(), Tier::Full);
     }
 
     #[test]
