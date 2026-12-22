@@ -219,6 +219,7 @@ mod types {
     pub enum Complexity {
         #[default]
         Simple,
+        Full,
         Medium,
         Complex,
     }
@@ -352,10 +353,10 @@ pub fn schema(stage: Stage) -> Value {
     .to_value();
     strip(&mut schema);
     if stage == Stage::Plan {
-        // The simple tier writes the first four fields; medium and complex require the rest.
+        // The simple tier writes the first four fields; full, medium and complex require the rest.
         schema["required"] = json!(["session_id", "worktree", "branch", "overview"]);
         schema["if"] = json!({
-            "properties": {"complexity": {"enum": ["medium", "complex"]}},
+            "properties": {"complexity": {"enum": ["full", "medium", "complex"]}},
             "required": ["complexity"],
         });
         schema["then"] = json!({ "required": PLAN_FULL_KEYS });
@@ -449,11 +450,11 @@ fn missing_plan_keys(value: &Value) -> Vec<(String, String)> {
     let Some(object) = value.as_object() else {
         return Vec::new();
     };
-    let medium_or_complex = matches!(
+    let full_plan = matches!(
         object.get("complexity").and_then(Value::as_str),
-        Some("medium" | "complex")
+        Some("full" | "medium" | "complex")
     );
-    if !medium_or_complex {
+    if !full_plan {
         return Vec::new();
     }
     PLAN_FULL_KEYS
@@ -834,6 +835,27 @@ mod tests {
         // Arrange
         let mut input = minimal(Stage::Plan);
         input["complexity"] = json!("complex");
+        for key in PLAN_FULL_KEYS {
+            input[key] = match key {
+                "test_strategy" | "tooling" => json!({}),
+                "line_budget" => json!({ "total_max": 500, "test_ratio_max": 1.5 }),
+                "commit_message" | "recommended_approach" => json!("s"),
+                _ => json!([]),
+            };
+        }
+
+        // Act
+        let out = validate(Stage::Plan, &input);
+
+        // Assert
+        assert_eq!(out, Ok(input));
+    }
+
+    #[test]
+    fn full_plan_with_every_full_key_passes() {
+        // Arrange
+        let mut input = minimal(Stage::Plan);
+        input["complexity"] = json!("full");
         for key in PLAN_FULL_KEYS {
             input[key] = match key {
                 "test_strategy" | "tooling" => json!({}),

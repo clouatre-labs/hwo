@@ -4,7 +4,9 @@
 //! `hwo gate`: pure `propose`, `questions`, `decide` per gate (SPEC §5);
 //! the shared call, fallback, log and output live here.
 
+mod check;
 mod citation;
+mod guard;
 mod plan;
 mod premise;
 mod tier;
@@ -34,11 +36,12 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Gate {
-    /// Validate a proposed tier (simple, medium, complex) with one Clef call
-    #[command(
-        after_help = "Example: hwo gate tier --proposed medium --files 3 --lines 40 --issue 7"
-    )]
+    /// Validate a proposed tier (simple or full) with one Clef noul call
+    #[command(after_help = "Example: hwo gate tier --proposed full --files 3 --lines 40 --issue 7")]
     Tier(tier::Args),
+    /// Decide whether to run GUARD after SCOUT using risk floor + Clef score
+    #[command(after_help = "Example: hwo gate guard --session 1766100000")]
+    Guard(guard::Args),
     /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
     #[command(after_help = "Example: hwo gate premise --session 1766100000")]
     Premise,
@@ -48,6 +51,9 @@ enum Gate {
     /// Check each plan.visual[] screenshot for layout defects, one Clef call per image
     #[command(after_help = "Example: hwo gate visual --session 1766100000")]
     Visual,
+    /// Decide whether to run CHECK or fast-ship after BUILD using floor + Clef score
+    #[command(after_help = "Example: hwo gate check --session 1766100000")]
+    Check(check::Args),
     /// Confirm or soften CHECK's mechanical citation verdict, one Clef call per 32 anchors
     #[command(after_help = "Example: hwo gate citation --claims claims.json")]
     Citation(citation::Args),
@@ -61,9 +67,11 @@ pub fn run(args: Args) -> Outcome {
     };
     match args.gate {
         Gate::Tier(args) => tier::run(&ctx, &args),
+        Gate::Guard(args) => guard::run(&ctx, &args),
         Gate::Premise => premise::run(&ctx),
         Gate::Plan(args) => plan::run(&ctx, &args),
         Gate::Visual => visual::run(&ctx),
+        Gate::Check(args) => check::run(&ctx, &args),
         Gate::Citation(args) => citation::run(&ctx, &args),
     }
     .unwrap_or_else(|outcome| outcome)
