@@ -112,7 +112,6 @@ Each gate reads the session's handoffs, builds its Clef requests from fixed temp
 | Command | Inputs | Decisions (exit) |
 |---|---|---|
 | `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`demote`/`escalate` (0); adds `tier` and `noul`. Binary `simple` vs `full` (`medium`/`complex` alias to `full`). One `tier_<N>` `noul` per issue, plus `tier_task` for a task (one `tier` question without either), each issue's text under `state.issue_text.tier_<N>`; `min(noul) >= 0.75` and `files <= 1 && lines < 50` yields `simple`, else `full`. Fallback: proposal stands, escalated to `full` when `--files` > 1 or `--lines` >= 50 |
-| `hwo gate risk [--issue N]...` | scout + issue snapshots | `run_guard`/`skip_guard` (0); adds `run_guard` and `score`. One 4-level `score` (`guard_risk`); `score >= 1.5` or fallback forces `run_guard` |
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | decided by the `premise_consistent` noul: a `falsified`/`blocked` scout gives `stop` (1) at noul <= 0.3, else `soften` (0, verdict `diverges`); `sound`/`diverges` give `proceed` (0); output adds `verdict`. A `direction` choice (`proceed`/`proceed_with_deviation`) never changes the decision: on a `sound` scout, noul <= 0.3 or `proceed_with_deviation` sets `disagreement`; the log row's `direction` is that choice; fallback: scout's verdict stands (`falsified`/`blocked` stop) |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts` and the undeclared-facts advisory (`undeclared_facts_warning`, `trigger_hits`); gate and log `stage` are `plan_completeness`, as in the skill |
 | `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); output adds `flagged` and `noul_max`; one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
@@ -162,7 +161,7 @@ src/handoff.rs     stage schemas (schemars), validation, atomic write
 src/clef.rs        judge body normalization, images, request, retry, redaction
 src/log.rs         jsonl append
 src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
-src/gates/{tier,risk,premise,plan,visual,citation}.rs
+src/gates/{tier,premise,plan,visual,citation}.rs
 ```
 
 Gate logic is pure functions (`propose`, `questions`, `decide`) tested without network, the same as `furet/src/decision.rs`.

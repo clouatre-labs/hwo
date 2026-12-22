@@ -38,44 +38,6 @@ fn tier(repo: &TempDir, logs: &TempDir, args: &[&str]) -> Command {
     cmd
 }
 
-#[test]
-fn risk_falls_back_fail_safe_to_run_guard() {
-    // Arrange
-    let (repo, logs) = repo();
-    let dir = repo.path().join(".git/hwo").join(ID);
-    fs::write(
-        dir.join("01a-research-scout.json"),
-        json!({
-            "recommendation": "Update util",
-            "conventions": [],
-            "file_structure_summary": "s",
-            "relevant_files": [{"path": "src/util.rs", "line_range": "1-10", "role": "util"}],
-            "premise": {
-                "need": {"verdict": "sound", "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
-                "now": {"verdict": "ready", "preconditions": ["ok: verified"]}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    // Act
-    let mut cmd = Command::cargo_bin("hwo").unwrap();
-    cmd.current_dir(repo.path())
-        .args(["gate", "risk", "--session", ID])
-        .env_remove("CLOUDFLARE_API_TOKEN")
-        .env_remove("CLOUDFLARE_ACCOUNT_ID")
-        .env("HWO_LOG_DIR", logs.path());
-    let output = cmd.output().unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["gate"], "risk");
-    assert_eq!(report["run_guard"], true);
-    assert_eq!(report["fallback"], true);
-}
-
 fn log_rows(logs: &TempDir) -> Vec<Value> {
     let file = fs::read_dir(logs.path()).unwrap().next().unwrap().unwrap();
     fs::read_to_string(file.path())
