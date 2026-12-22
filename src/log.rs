@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! Decision log: jsonl append, tail read (SPEC §4).
+//! Decision log: jsonl append (SPEC §4).
 //!
 //! Field names match the coder skill's log (`stage`, `timestamp`, `issue`,
-//! `gate_decision`, `fallback`, ...) so `scripts/coder-stats.sh` keeps working.
+//! `gate_decision`, `fallback`, ...) for `scripts/coder-stats.sh`; tier rows
+//! now carry `full` and `noul`, which its tier matrix does not count.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

@@ -830,45 +830,26 @@ mod tests {
     }
 
     #[test]
-    fn complex_plan_with_every_full_key_passes() {
-        // Arrange
-        let mut input = minimal(Stage::Plan);
-        input["complexity"] = json!("complex");
-        for key in PLAN_FULL_KEYS {
-            input[key] = match key {
-                "test_strategy" | "tooling" => json!({}),
-                "line_budget" => json!({ "total_max": 500, "test_ratio_max": 1.5 }),
-                "commit_message" | "recommended_approach" => json!("s"),
-                _ => json!([]),
-            };
+    fn full_and_complex_plans_with_every_full_key_pass() {
+        for tier in ["full", "complex"] {
+            // Arrange
+            let mut input = minimal(Stage::Plan);
+            input["complexity"] = json!(tier);
+            for key in PLAN_FULL_KEYS {
+                input[key] = match key {
+                    "test_strategy" | "tooling" => json!({}),
+                    "line_budget" => json!({ "total_max": 500, "test_ratio_max": 1.5 }),
+                    "commit_message" | "recommended_approach" => json!("s"),
+                    _ => json!([]),
+                };
+            }
+
+            // Act
+            let out = validate(Stage::Plan, &input);
+
+            // Assert
+            assert_eq!(out, Ok(input), "{tier}");
         }
-
-        // Act
-        let out = validate(Stage::Plan, &input);
-
-        // Assert
-        assert_eq!(out, Ok(input));
-    }
-
-    #[test]
-    fn full_plan_with_every_full_key_passes() {
-        // Arrange
-        let mut input = minimal(Stage::Plan);
-        input["complexity"] = json!("full");
-        for key in PLAN_FULL_KEYS {
-            input[key] = match key {
-                "test_strategy" | "tooling" => json!({}),
-                "line_budget" => json!({ "total_max": 500, "test_ratio_max": 1.5 }),
-                "commit_message" | "recommended_approach" => json!("s"),
-                _ => json!([]),
-            };
-        }
-
-        // Act
-        let out = validate(Stage::Plan, &input);
-
-        // Assert
-        assert_eq!(out, Ok(input));
     }
 
     #[test]

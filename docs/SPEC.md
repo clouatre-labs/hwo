@@ -92,7 +92,7 @@ Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
 | `hwo handoff check <stage>` | validates the file in place (agent wrote it directly); logs one decision row (§4) |
 | `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts: one description per field, the schema `write` and `check` validate against |
 
-Validation is tolerant: required fields are type-checked by deserializing into the stage types the schema comes from, other fields pass through unchecked; the `invalid` hint names the first failing field by full path (`premise.need.consumer: missing`; deserialization stops there, except the plan's medium/complex tier, which still lists every missing key at once), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
+Validation is tolerant: required fields are type-checked by deserializing into the stage types the schema comes from, other fields pass through unchecked; the `invalid` hint names the first failing field by full path (`premise.need.consumer: missing`; deserialization stops there, except the plan's full tier, which still lists every missing key at once), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
 
 | Stage | File | Required |
 |---|---|---|

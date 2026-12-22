@@ -43,8 +43,8 @@ pub struct Args {
     issues: Vec<u64>,
 }
 
-/// The binary tier ladder, lowest first (`medium` and `complex` alias to `full`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
+/// The binary tier (`medium` and `complex` alias to `full`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     Simple,

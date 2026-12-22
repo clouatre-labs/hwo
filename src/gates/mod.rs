@@ -38,7 +38,6 @@ enum Gate {
     #[command(after_help = "Example: hwo gate tier --proposed full --files 3 --lines 40 --issue 7")]
     Tier(tier::Args),
     /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
-    /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
     #[command(after_help = "Example: hwo gate premise --session 1766100000")]
     Premise,
     /// Check the plan's external facts against the issue snapshots, with one Clef call
