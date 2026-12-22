@@ -117,29 +117,68 @@ pub struct Session {
 
 impl Repo {
     /// Finds the repository containing the cwd; the root is the main worktree's top level.
+    /// A cwd inside `.git` or a bare checkout has no top level (`--show-toplevel` fails),
+    /// so the git dirs are resolved without it and the root is derived from them.
     pub fn discover() -> Result<Repo, Outcome> {
-        let args = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-            "--show-toplevel",
-        ];
-        let hint = "install git 2.31+ on PATH and cd into a git checkout (not a bare repository), then rerun";
-        let out = git(&cwd()?, &args).map_err(|e| rehint(e, hint))?;
+        let dir = cwd()?;
+        if let Ok(out) = git(
+            &dir,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+                "--show-toplevel",
+            ],
+        ) {
+            let paths: Vec<PathBuf> = out.lines().map(|l| canonical(l.into())).collect();
+            let [git_dir, common, top] = <[PathBuf; 3]>::try_from(paths).map_err(|_| {
+                Outcome::fail(
+                    Code::Unavailable,
+                    format!("unexpected `git rev-parse` output: {out}"),
+                    "upgrade git to 2.31 or later, then rerun",
+                )
+            })?;
+            // In a linked worktree: core.worktree (submodules) names the main one, else parent of .git.
+            let root = if git_dir == common {
+                top
+            } else if let Ok(top) = git(&common, &["rev-parse", "--show-toplevel"]) {
+                canonical(top.into())
+            } else {
+                common
+                    .parent()
+                    .map_or_else(|| common.clone(), Path::to_path_buf)
+            };
+            return Ok(Repo { root, common });
+        }
+        let out = git(
+            &dir,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+        )
+        .map_err(|e| {
+            let hint = "the cwd is not inside a git worktree; cd into the repository (or one of its worktrees) or pass --session <id>, then rerun";
+            rehint(e, hint)
+        })?;
         let paths: Vec<PathBuf> = out.lines().map(|l| canonical(l.into())).collect();
-        let [git_dir, common, top] = <[PathBuf; 3]>::try_from(paths).map_err(|_| {
+        let [_git_dir, common] = <[PathBuf; 2]>::try_from(paths).map_err(|_| {
             Outcome::fail(
                 Code::Unavailable,
                 format!("unexpected `git rev-parse` output: {out}"),
                 "upgrade git to 2.31 or later, then rerun",
             )
         })?;
-        // In a linked worktree: core.worktree (submodules) names the main one, else parent of .git.
-        let root = if git_dir == common {
-            top
-        } else if let Ok(top) = git(&common, &["rev-parse", "--show-toplevel"]) {
-            canonical(top.into())
+        // Bare: the common dir is the root; otherwise it is `<root>/.git`.
+        let bare = matches!(
+            git_ok(&dir, &["rev-parse", "--is-bare-repository"]),
+            Ok(true)
+        );
+        let root = if bare {
+            common.clone()
         } else {
             common
                 .parent()
@@ -232,7 +271,7 @@ pub fn resolve(id: Option<u64>) -> Result<(Repo, Session), Outcome> {
     let hint = if known.is_empty() {
         "no sessions exist; start one with `hwo session new`".to_string()
     } else {
-        format!("known sessions: {listed}; pass one of them or run `hwo session list`")
+        format!("known sessions: {listed}; pass one with --session <id> or run `hwo session list`")
     };
     let Some(id) = id.or_else(|| infer_id(&canonical(cwd().ok()?), &repo.root)) else {
         return Err(Outcome::fail(

@@ -548,18 +548,18 @@ fn base_starting_with_a_dash_exits_two_before_git_runs() {
 }
 
 #[test]
-fn outside_a_checkout_hints_to_install_git_and_cd_into_one() {
+fn outside_a_checkout_names_the_cause_and_suggests_session() {
     // Arrange
     let fx = Fixture::new();
 
     // Act
     let outside = fx.hwo_in(fx.repo.parent().unwrap(), &["list"]);
 
-    // Assert
+    // Assert: exit 3, and the hint names the cwd rather than the git version
     assert_eq!(outside.status.code(), Some(3));
     let hint = stderr_json(&outside)["hint"].as_str().unwrap().to_string();
     assert!(
-        hint.contains("install git") && hint.contains("cd into a git checkout"),
+        hint.contains("not inside a git worktree") && hint.contains("--session"),
         "{hint}"
     );
 }
