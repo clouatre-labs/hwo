@@ -188,6 +188,8 @@ Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance fi
 
 Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet, in `.github/workflows/release.yml` (AGENTS.md, Releases).
 
+Release profile (`Cargo.toml`): `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`; panic strategy stays `unwind` so a panic keeps the Rust exit code 101 that §3 owns and destructors run. Rationale, measured 2026-12-21 (hyperfine, macOS arm64, builds differing only in opt-level, all with fat LTO + one codegen unit + stripped symbols): shipped tar.gz archive 2.5 to 1.4 MB (-44%; the raw binary is 6.1 to 2.9 MB, most of the stock size is compressed away by gzip); on the JSON hot path (`handoff check` over a 1.5 MB plan) `3` was 16.7 ms against `"s"`'s 17.5 ms and startup (`--version`, `session list`) was within noise, so the 1.4 MB of raw size that `3` costs buys under 2 ms on any shipped command. `"z"` (2.4 MB raw) ties `"s"` here but suppresses loop vectorization and inlining, a measured 10-35% regression risk on serde-heavy paths elsewhere; `panic = "abort"` was rejected on exit-code semantics, not size.
+
 ## 7. Migration
 
 1. **hwo v0.1:** `session`, `handoff`, `judge`, `gate tier`. Then the coder skill PR: setup block, handoff validation and the tier gate call hwo.

@@ -29,3 +29,12 @@ tempfile = "=3.27.0"
 
 [profile.ci]
 inherits = "dev"
+
+# Sized for speed: "s" keeps vectorization and inlining on the serde hot path
+# (unlike "z", which measured up to 16% slower on similar CLIs); unwind preserves
+# the Rust panic exit code (101) that SPEC §3 owns. Measured 6.1 MB -> 2.7 MB.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
