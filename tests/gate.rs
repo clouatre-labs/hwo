@@ -89,7 +89,6 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
         "noul",
         "gate_decision",
         "fallback",
-        "judge_skipped",
         "repo",
         "wording_version",
     ] {
@@ -100,88 +99,6 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     assert_eq!(rows[0]["model"], "clef-2");
     let error = rows[0]["error"].as_str().unwrap();
     assert!(error.contains("CLOUDFLARE_API_TOKEN"), "{error}");
-}
-
-#[test]
-fn confirm_streak_skips_the_judge() {
-    // Arrange
-    let (repo, logs) = repo();
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let host = host.split('.').next().unwrap().to_string();
-    let row = json!({"stage": "tier", "gate_decision": "confirm", "fallback": false}).to_string();
-    let log = format!("{}\n", [row.as_str(); 20].join("\n"));
-    fs::write(logs.path().join(format!("{host}.jsonl")), log).unwrap();
-
-    // Act
-    let output = tier(
-        &repo,
-        &logs,
-        &["--proposed", "full", "--files", "1", "--lines", "5"],
-    )
-    .output()
-    .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["judge_skipped"], true);
-    assert_eq!(report["fallback"], false);
-    let rows = log_rows(&logs);
-    assert_eq!(rows.len(), 21);
-    assert!(rows[20]["model"].is_string());
-    assert!(rows[20].get("error").is_none());
-}
-
-#[test]
-fn confirm_streak_never_skips_simple() {
-    // Arrange
-    let (repo, logs) = repo();
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let host = host.split('.').next().unwrap().to_string();
-    let row = json!({"stage": "tier", "gate_decision": "confirm", "fallback": false}).to_string();
-    let log = format!("{}\n", [row.as_str(); 20].join("\n"));
-    fs::write(logs.path().join(format!("{host}.jsonl")), log).unwrap();
-
-    // Act
-    let output = tier(
-        &repo,
-        &logs,
-        &["--proposed", "simple", "--files", "1", "--lines", "5"],
-    )
-    .output()
-    .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["judge_skipped"], false);
-    assert_eq!(report["fallback"], true);
-}
-
-#[test]
-fn streak_reads_only_the_end_of_a_large_log() {
-    // Arrange: 1 MiB of older rows, then 20 confirms
-    let (repo, logs) = repo();
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let host = host.split('.').next().unwrap().to_string();
-    let old = json!({"stage": "tier", "gate_decision": "promote", "pad": "x".repeat(1000)});
-    let row = json!({"stage": "tier", "gate_decision": "confirm", "fallback": false});
-    let mut log = format!("{old}\n").repeat(1024);
-    log.push_str(&format!("{row}\n").repeat(20));
-    fs::write(logs.path().join(format!("{host}.jsonl")), log).unwrap();
-
-    // Act
-    let output = tier(
-        &repo,
-        &logs,
-        &["--proposed", "medium", "--files", "3", "--lines", "80"],
-    )
-    .output()
-    .unwrap();
-
-    // Assert
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["judge_skipped"], true);
 }
 
 #[test]
@@ -432,10 +349,11 @@ fn guard_floor_triggers_without_credentials_and_fallback_fails_safe() {
     fs::write(
         dir.join("01a-research-scout.json"),
         json!({
-            "recommendation": "Use auth token",
+            "recommendation": "Refactor module",
             "conventions": [],
             "file_structure_summary": "s",
-            "relevant_files": [{"path": "src/auth.rs", "line_range": "1-10", "role": "auth"}],
+            "relevant_files": [{"path": "src/util.rs", "line_range": "1-10", "role": "util"}],
+            "approaches": [{"name": "A", "complexity": "complex", "files_touched": 3}],
             "premise": {
                 "need": {"verdict": "sound", "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
                 "now": {"verdict": "ready", "preconditions": ["ok: verified"]}
@@ -454,7 +372,7 @@ fn guard_floor_triggers_without_credentials_and_fallback_fails_safe() {
     assert_eq!(report["gate"], "guard");
     assert_eq!(report["run_guard"], true);
     assert_eq!(report["fallback"], false);
-    assert_eq!(report["floor_reasons"], json!(["high_risk_surface"]));
+    assert_eq!(report["floor_reasons"], json!(["complex_approach"]));
 
     // Act: clean scout without credentials falls back fail-safe to run_guard
     fs::write(
@@ -476,78 +394,5 @@ fn guard_floor_triggers_without_credentials_and_fallback_fails_safe() {
     assert_eq!(output.status.code(), Some(0));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["run_guard"], true);
-    assert_eq!(report["fallback"], true);
-}
-
-#[test]
-fn check_floor_triggers_on_furet_and_fallback_fails_safe() {
-    // Arrange
-    let (repo, logs) = repo();
-    let dir = repo.path().join(".git/hwo").join(ID);
-    fs::write(
-        dir.join("02-plan.json"),
-        json!({
-            "session_id": ID,
-            "worktree": repo.path().display().to_string(),
-            "branch": "feat/x",
-            "overview": "o",
-            "external_facts": [],
-            "line_budget": {"total_max": 100}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        dir.join("03-build.json"),
-        json!({
-            "summary": "s",
-            "files_changed": ["src/util.rs"],
-            "test_results": {"passed": 2, "failed": 0, "skipped": 0}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let furet_path = dir.join("furet-review.json");
-    fs::write(
-        &furet_path,
-        json!({"verdict": "request_changes", "findings": [{"rule_id": "sec/x"}]}).to_string(),
-    )
-    .unwrap();
-
-    // Act: furet findings trigger floor without Clef
-    let output = gate_cmd(
-        &repo,
-        &logs,
-        "check",
-        &["--furet", furet_path.to_str().unwrap(), "--lines", "20"],
-    )
-    .output()
-    .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["gate"], "check");
-    assert_eq!(report["run_check"], true);
-    assert_eq!(report["fallback"], false);
-    assert_eq!(report["floor_reasons"], json!(["furet_findings"]));
-
-    // Act: clean furet without credentials falls back fail-safe to run_check
-    fs::write(
-        &furet_path,
-        json!({"verdict": "approve", "findings": []}).to_string(),
-    )
-    .unwrap();
-    let output = gate_cmd(
-        &repo,
-        &logs,
-        "check",
-        &["--furet", furet_path.to_str().unwrap(), "--lines", "20"],
-    )
-    .output()
-    .unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["run_check"], true);
     assert_eq!(report["fallback"], true);
 }

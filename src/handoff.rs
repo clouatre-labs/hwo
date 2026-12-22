@@ -219,9 +219,8 @@ mod types {
     pub enum Complexity {
         #[default]
         Simple,
+        #[serde(alias = "medium", alias = "complex")]
         Full,
-        Medium,
-        Complex,
     }
 
     #[derive(Default, JsonSchema, Deserialize)]

@@ -6,19 +6,14 @@
 //! Field names match the coder skill's log (`stage`, `timestamp`, `issue`,
 //! `gate_decision`, `fallback`, ...) so `scripts/coder-stats.sh` keeps working.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use crate::git::git;
 use crate::session::Repo;
-
-/// Lines scanned for the tier streak, as the skill's `tail -n 500`.
-pub const TAIL: usize = 500;
-/// Bytes read from the end of the log for [`tail`]; fewer lines fail safe.
-const TAIL_BYTES: u64 = 512 * 1024;
 
 /// `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl`;
 /// `Err` when no absolute state dir is known (never a cwd-relative path).
@@ -81,28 +76,6 @@ pub fn append(mut row: Value, repo: Option<&Repo>) -> io::Result<()> {
             format!("cannot append to {}: {e}", path.display()),
         )
     })
-}
-
-/// Parsed rows among the last `n` lines within the last 512 KiB; a missing
-/// or unreadable file is empty and a malformed line is skipped.
-pub fn tail(n: usize) -> Vec<Value> {
-    let mut bytes = Vec::new();
-    let read = path().and_then(File::open).and_then(|mut file| {
-        let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
-        file.seek(SeekFrom::Start(start))?;
-        file.read_to_end(&mut bytes)?;
-        Ok(start)
-    });
-    let Ok(start) = read else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    // Past the start, the first line may be cut: drop it.
-    let lines: Vec<&str> = text.lines().skip(usize::from(start > 0)).collect();
-    lines[lines.len().saturating_sub(n)..]
-        .iter()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
 }
 
 #[cfg(test)]
