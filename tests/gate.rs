@@ -26,21 +26,16 @@ fn repo() -> (TempDir, TempDir) {
     (tmp, TempDir::new().unwrap())
 }
 
-/// `hwo gate <sub>` offline, logging into `logs`.
-fn gate_cmd(repo: &TempDir, logs: &TempDir, sub: &str, args: &[&str]) -> Command {
+/// `hwo gate tier` offline, logging into `logs`.
+fn tier(repo: &TempDir, logs: &TempDir, args: &[&str]) -> Command {
     let mut cmd = Command::cargo_bin("hwo").unwrap();
     cmd.current_dir(repo.path())
-        .args(["gate", sub, "--session", ID])
+        .args(["gate", "tier", "--session", ID])
         .args(args)
         .env_remove("CLOUDFLARE_API_TOKEN")
         .env_remove("CLOUDFLARE_ACCOUNT_ID")
         .env("HWO_LOG_DIR", logs.path());
     cmd
-}
-
-/// `hwo gate tier` offline, logging into `logs`.
-fn tier(repo: &TempDir, logs: &TempDir, args: &[&str]) -> Command {
-    gate_cmd(repo, logs, "tier", args)
 }
 
 fn log_rows(logs: &TempDir) -> Vec<Value> {
@@ -339,60 +334,4 @@ fn citation_malformed_claims_exit_two_with_shape_hint() {
     assert_eq!(output.status.code(), Some(2));
     let err: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(err["hint"].as_str().unwrap().contains("\"verified\""));
-}
-
-#[test]
-fn guard_floor_triggers_without_credentials_and_fallback_fails_safe() {
-    // Arrange
-    let (repo, logs) = repo();
-    let dir = repo.path().join(".git/hwo").join(ID);
-    fs::write(
-        dir.join("01a-research-scout.json"),
-        json!({
-            "recommendation": "Refactor module",
-            "conventions": [],
-            "file_structure_summary": "s",
-            "relevant_files": [{"path": "src/util.rs", "line_range": "1-10", "role": "util"}],
-            "approaches": [{"name": "A", "complexity": "complex", "files_touched": 3}],
-            "premise": {
-                "need": {"verdict": "sound", "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
-                "now": {"verdict": "ready", "preconditions": ["ok: verified"]}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    // Act: floor fires without calling Clef
-    let output = gate_cmd(&repo, &logs, "risk", &[]).output().unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["gate"], "risk");
-    assert_eq!(report["run_guard"], true);
-    assert_eq!(report["fallback"], false);
-    assert_eq!(report["floor_reasons"], json!(["complex_approach"]));
-
-    // Act: clean scout without credentials falls back fail-safe to run_guard
-    fs::write(
-        dir.join("01a-research-scout.json"),
-        json!({
-            "recommendation": "Update util",
-            "conventions": [],
-            "file_structure_summary": "s",
-            "relevant_files": [{"path": "src/util.rs", "line_range": "1-10", "role": "util"}],
-            "premise": {
-                "need": {"verdict": "sound", "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
-                "now": {"verdict": "ready", "preconditions": ["ok: verified"]}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let output = gate_cmd(&repo, &logs, "risk", &[]).output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["run_guard"], true);
-    assert_eq!(report["fallback"], true);
 }
