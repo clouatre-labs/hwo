@@ -20,7 +20,7 @@ Measured over 2,850 `decisions-judge` calls (2026-10 to 2026-12) in pi session l
 
 169 of the fallbacks are also shape errors (choice without criteria, noul criteria, images map), so 425 of the 494 failures (86%) come from the LLM authoring question JSON. hwo removes that class for gates: they build questions from fixed templates; the agent passes flags and file paths only. Ad-hoc `hwo judge` bodies stay LLM-authored: the ported shape normalizations repair and log them, without removing the class.
 
-Second gain: gate rules (thresholds, stop rules, streak skip, log lines) move from prose in `SKILL.md`, `gates.md` and `x-gate-rules` into tested code.
+Second gain: gate rules (thresholds, stop rules, fallback, log lines) move from prose in `SKILL.md`, `gates.md` and `x-gate-rules` into tested code.
 
 ## 2. Scope
 
@@ -54,7 +54,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 | Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
 | Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
 
-- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name, from the repo the command already resolved). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names plus `model` (the resolved Clef model); `judge` logs one row with stage `judge` and its `normalized` list, or `rejected` (the error) for a body rejected with exit 2; gate and `judge` rows carry `error` (the redacted fallback reason) only when `fallback` is true; `hwo handoff check` and `hwo handoff write` each log one row `{"stage": "handoff", "session", "handoff": "<stage>", "ok", "fields"}` (§5) once the session resolves and the input is read, `fields` naming the same paths the `invalid` hint names, empty on a pass, a missing file, or a file or `write` stdin that is not JSON. The tier streak skip stays global across repos, as today; it reads only the last 512 KiB of the log.
+- Log lines carry `timestamp` (ISO-8601, seconds), `ts` (Unix seconds, read by `coder-stats.sh` for its window) and `repo` (`owner/name` from the origin remote, else the top-level directory name, from the repo the command already resolved). `<host>` is the short hostname. Each line is one `write` on a file opened with `O_APPEND`. Gates log one row each with the coder log field names plus `model` (the resolved Clef model); `judge` logs one row with stage `judge` and its `normalized` list, or `rejected` (the error) for a body rejected with exit 2; gate and `judge` rows carry `error` (the redacted fallback reason) only when `fallback` is true; `hwo handoff check` and `hwo handoff write` each log one row `{"stage": "handoff", "session", "handoff": "<stage>", "ok", "fields"}` (§5) once the session resolves and the input is read, `fields` naming the same paths the `invalid` hint names, empty on a pass, a missing file, or a file or `write` stdin that is not JSON.
 - Unlike gates, a handoff log append failure is swallowed: `hwo handoff` never reports `log_error`, so its stdout, stderr and exit code never depend on whether the log is writable.
 - The log dir is never relative: a relative `HWO_LOG_DIR` or `XDG_STATE_HOME` is ignored, and without `HOME` the account's home directory is used; when none is known the append fails and the command reports `log_error`.
 - Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`). No random source.
@@ -160,9 +160,9 @@ src/git.rs         std::process::Command wrappers for git and gh
 src/session.rs     new, resume, list, clean
 src/handoff.rs     stage schemas (schemars), validation, atomic write
 src/clef.rs        judge body normalization, images, request, retry, redaction
-src/log.rs         jsonl append, tail read for the tier streak
+src/log.rs         jsonl append
 src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
-src/gates/{tier,premise,plan,visual,citation}.rs
+src/gates/{tier,risk,premise,plan,visual,citation}.rs
 ```
 
 Gate logic is pure functions (`propose`, `questions`, `decide`) tested without network, the same as `furet/src/decision.rs`.
