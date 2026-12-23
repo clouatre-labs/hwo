@@ -148,7 +148,10 @@ impl Ctx {
 
     /// One Clef request; `Err` is the fallback reason, never fatal.
     fn ask(&self, body: &Value) -> Result<Value, String> {
-        self.clef.call(body, None).map(|r| r["answers"].clone())
+        self.clef
+            .call(body, None)
+            .map_err(|e| e.fallback())
+            .map(|r| r["answers"].clone())
     }
 
     /// [`Ctx::ask`], then `parse`; an answer `parse` rejects lacks `what` and falls back.

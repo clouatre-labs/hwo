@@ -130,7 +130,7 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 - Input body `{state, questions}`; the shape normalizations and fix hints from `decisions-judge-mcp/schema.mjs` are ported. Each applied normalization is listed in `normalized` (output and log), so the malformed-call metric stays measurable.
 - Images are positional, matching the API's `images[]` array: questions refer to "image 1", "image 2" in `--image` order. No name map, which removes the "images map" error class.
 - Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3), plus `log_error` when the log append fails.
-- Exit 2: a body over 256 KiB, more than 64 questions (Cloudflare's per-request cap), or a `score` question with images.
+- Exit 2: a body over 256 KiB, more than 64 questions (Cloudflare's per-request cap), a `score` question with images, a question spec with any of its faults (every fault of every question is named in one hint), or a provider token-limit error (HTTP 422 `Request requires N tokens; the maximum is M`), which exits 2 with a hint naming N, M and telling the caller to shorten `state`; any other provider error stays a fallback (exit 3, `fallback: true`).
 - `questions` also accepts an array of specs, each keyed by its first string-valued `id` or `name`; two entries resolving to the same key exit 2 naming the key and both indices.
 - For ad-hoc decisions; replaces the `judge` rule in the global `AGENTS.md`.
 

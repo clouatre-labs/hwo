@@ -30,6 +30,8 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
 /// Cloudflare 429 error codes for an exhausted daily allocation: never retried.
 const QUOTA_CODES: [u64; 2] = [3036, 4006];
 const API: &str = "https://api.cloudflare.com/client/v4/accounts";
+/// API base override; tests point it at a local listener, never set in production.
+const API_BASE_ENV: &str = "HWO_API_BASE";
 const NO_CREDENTIALS: &str = "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set";
 const MIB: u64 = 1024 * 1024;
 
@@ -42,7 +44,12 @@ const CRITERIA_HINT: &str =
 #[command(
     after_help = "clef-2 is sensitive to image order and picks a wrong image when no abstention option exists: \
 add a \"none\" option to any choice across images.\n\n\
-Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}}}}' | hwo judge -"
+Questions: a map of name to {type, instructions, criteria}. No other fields.\n\
+  noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}\n\
+  choice  pick one; criteria required: {option: description}, 2 to 255 options\n\
+  score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first\n\
+          not supported with --image\n\n\
+Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}},\"impact\":{\"type\":\"score\",\"instructions\":\"How severe is the impact?\",\"criteria\":[\"minor\",\"major\"]}}}' | hwo judge -"
 )]
 pub struct JudgeArgs {
     /// Body `{state, questions}` as a JSON file, or `-` for stdin (default)
@@ -79,13 +86,24 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
         }
     };
     let result = Clef::new(model).call(&body, args.timeout.map(Duration::from_secs));
+    if let Err(CallError::TokenLimit { required, maximum }) = &result {
+        let error =
+            format!("clef request requires {required} tokens; {model} accepts at most {maximum}");
+        let hint = format!(
+            "shorten the judge state; the request needs {required} tokens but the model's maximum is {maximum}"
+        );
+        let row = json!({ "stage": "judge", "rejected": error, "fallback": false });
+        let _ = log::append(row, repo.as_ref());
+        return invalid(error, hint);
+    }
+    let error = result.as_ref().err().map(|e| e.fallback());
     let mut row = json!({
         "stage": "judge",
         "model": model,
         "normalized": normalized,
         "fallback": result.is_err(),
     });
-    if let Err(error) = &result {
+    if let Some(error) = &error {
         row["error"] = json!(error);
     }
     let (code, mut out) = match result {
@@ -95,7 +113,7 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
         }
         Err(error) => (
             Code::Unavailable,
-            json!({ "fallback": true, "error": error }),
+            json!({ "fallback": true, "error": error.fallback() }),
         ),
     };
     if let Err(e) = log::append(row, repo.as_ref()) {
@@ -310,11 +328,11 @@ fn normalize_questions(
     }
     let mut normalized = Vec::new();
     let mut out = Map::new();
-    let mut failures: Vec<(String, String, String)> = Vec::new();
+    let mut failures: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (name, spec) in questions {
         let spec = normalize_spec(&name, spec, &mut normalized);
-        if let Err((field, hint)) = validate_spec(&name, &spec) {
-            failures.push((name, field, hint));
+        if let Err(faults) = validate_spec(&name, &spec) {
+            failures.push((name, faults));
             continue;
         }
         out.insert(name, spec);
@@ -322,20 +340,31 @@ fn normalize_questions(
     if !failures.is_empty() {
         let refs = failures
             .iter()
-            .map(|(n, f, _)| format!("questions.{n}{f}"))
+            .map(|(n, faults)| format!("questions.{}{}", n, faults[0].0))
             .collect::<Vec<_>>()
             .join(", ");
         let hint = failures
             .iter()
-            .map(|(n, f, h)| format!("questions.{n}{f}: {h}"))
+            .map(|(n, faults)| {
+                faults
+                    .iter()
+                    .map(|(f, h)| format!("questions.{n}{f}: {h}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
             .collect::<Vec<_>>()
             .join("; ");
         return Err(if failures.len() == 1 {
-            let (name, field, hint) = &failures[0];
-            invalid(
-                format!("invalid question at questions.{name}{field}"),
-                hint.clone(),
-            )
+            let (name, faults) = &failures[0];
+            if faults.len() == 1 {
+                let (field, hint) = &faults[0];
+                invalid(
+                    format!("invalid question at questions.{name}{field}"),
+                    hint.clone(),
+                )
+            } else {
+                invalid(format!("invalid question at questions.{name}"), hint)
+            }
         } else {
             invalid(format!("invalid questions at {refs}"), hint)
         });
@@ -393,102 +422,139 @@ fn criteria_keys(spec: &Map<String, Value>) -> Option<String> {
     }
 }
 
-/// Port of the zod spec and `specRefinements`: `Err((field path, hint))`.
-fn validate_spec(name: &str, spec: &Value) -> Result<(), (String, String)> {
-    let fail = |field: &str, hint: &str| Err((field.to_string(), hint.to_string()));
+/// Port of the zod spec and `specRefinements`: collects every fault of one
+/// question as `(field path, hint)` pairs; `Err(vec![])` is never returned.
+fn validate_spec(name: &str, spec: &Value) -> Result<(), Vec<(String, String)>> {
+    let fault = |field: &str, hint: &str| (field.to_string(), hint.to_string());
     let Value::Object(spec) = spec else {
-        if matches!(name, "type" | "instructions" | "criteria") {
-            return fail(
-                "",
-                r#"expected a map of named question specs; wrap the question as {name: {type: "noul", instructions: "..."}}"#,
-            );
-        }
-        return fail("", MAP_HINT);
+        let hint = if matches!(name, "type" | "instructions" | "criteria") {
+            r#"expected a map of named question specs; wrap the question as {name: {type: "noul", instructions: "..."}}"#
+        } else {
+            MAP_HINT
+        };
+        return Err(vec![fault("", hint)]);
     };
-    if let Some(key) = spec
+    let mut faults = Vec::new();
+    let mut unknown: Vec<&String> = spec
         .keys()
-        .find(|k| !matches!(k.as_str(), "type" | "instructions" | "criteria"))
-    {
+        .filter(|k| !matches!(k.as_str(), "type" | "instructions" | "criteria"))
+        .collect();
+    unknown.sort();
+    for key in unknown {
         let hint = if key == "choice" || key == "choices" {
             format!(r#"use "criteria", not "{key}""#)
+        } else if key == "options" {
+            r#"use "criteria", not "options": {option: description}"#.to_string()
+        } else if key == "question" {
+            r#"use "instructions" for the question text; only "type", "instructions", "criteria" are allowed"#.to_string()
         } else {
             format!(r#"unrecognized field "{key}"; use "type", "instructions", "criteria""#)
         };
-        return Err((format!(".{key}"), hint));
+        faults.push(fault(&format!(".{key}"), &hint));
     }
     let criteria = spec.get("criteria");
     match criteria {
-        Some(Value::Object(c)) if c.len() > 255 => fail(
+        Some(Value::Object(c)) if c.len() > 255 => faults.push(fault(
             ".criteria",
             "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
-        ),
-        Some(Value::Array(a)) if a.len() > 10 => fail(
-            ".criteria",
-            "score criteria supports at most 10 levels; reduce levels or split into multiple score questions",
-        ),
-        None | Some(Value::Object(_) | Value::Array(_)) => Ok(()),
-        Some(_) => fail(".criteria", CRITERIA_HINT),
-    }?;
-    validate_type_criteria(validate_type(spec)?, criteria)
-}
-
-/// The question `type`, once it and its `instructions` are valid.
-fn validate_type(spec: &Map<String, Value>) -> Result<&str, (String, String)> {
-    let fail = |field: &str, hint: &str| Err((field.to_string(), hint.to_string()));
-    let typ = match spec.get("type") {
-        None if matches!(spec.get("criteria"), Some(Value::Array(_))) => {
-            return fail(".criteria", CRITERIA_HINT);
-        }
-        None => return fail(".type", r#"missing "type" (noul|choice|score)"#),
-        Some(Value::String(t)) if matches!(t.as_str(), "noul" | "choice" | "score") => t.as_str(),
-        Some(_) => return fail(".type", r#""type" must be "noul", "choice" or "score""#),
-    };
-    match spec.get("instructions") {
-        Some(Value::String(s)) if !s.is_empty() => Ok(typ),
-        Some(Value::Object(_) | Value::Array(_)) => Ok(typ),
-        None | Some(Value::Null) => Err((
-            ".instructions".into(),
-            format!(
-                r#"{typ} question requires "instructions"; add instructions text naming the question"#
-            ),
         )),
-        Some(_) => fail(
-            ".instructions",
-            r#""instructions" must be a string or JSON structure naming the question"#,
-        ),
+        Some(Value::Array(a)) if a.len() > 10 => faults.push(fault(
+            ".criteria",
+            "score criteria supports 2 to 10 levels; reduce levels or split into multiple score questions",
+        )),
+        Some(_) if !matches!(criteria, Some(Value::Object(_) | Value::Array(_))) => {
+            faults.push(fault(".criteria", CRITERIA_HINT));
+        }
+        _ => {}
+    }
+    let typ = validate_type(spec, &mut faults);
+    if let Some(typ) = typ {
+        validate_type_criteria(typ, criteria, &mut faults);
+    }
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        Err(faults)
     }
 }
 
-/// Checks `criteria` matches what the question `type` requires.
-fn validate_type_criteria(typ: &str, criteria: Option<&Value>) -> Result<(), (String, String)> {
-    let fail = |field: &str, hint: &str| Err((field.to_string(), hint.to_string()));
+/// The question `type`, once it and its `instructions` are valid; collects
+/// any type and instructions faults and returns the type when usable.
+fn validate_type<'a>(
+    spec: &'a Map<String, Value>,
+    faults: &mut Vec<(String, String)>,
+) -> Option<&'a str> {
+    let fault = |field: &str, hint: &str| (field.to_string(), hint.to_string());
+    let typ = match spec.get("type") {
+        None if matches!(spec.get("criteria"), Some(Value::Array(_))) => {
+            faults.push(fault(".criteria", CRITERIA_HINT));
+            return None;
+        }
+        None => {
+            faults.push(fault(".type", r#"missing "type" (noul|choice|score)"#));
+            None
+        }
+        Some(Value::String(t)) if matches!(t.as_str(), "noul" | "choice" | "score") => {
+            Some(t.as_str())
+        }
+        Some(_) => {
+            faults.push(fault(
+                ".type",
+                r#""type" must be "noul", "choice" or "score""#,
+            ));
+            None
+        }
+    };
+    match spec.get("instructions") {
+        Some(Value::String(s)) if !s.is_empty() => {}
+        Some(Value::Object(_) | Value::Array(_)) => {}
+        None | Some(Value::Null) => {
+            let hint = match typ {
+                Some(t) => format!(
+                    r#"{t} question requires "instructions"; add instructions text naming the question"#
+                ),
+                None =>
+                    r#"the question requires "instructions"; add instructions text naming the question"#
+                        .to_string(),
+            };
+            faults.push(fault(".instructions", &hint));
+        }
+        Some(_) => faults.push(fault(
+            ".instructions",
+            r#""instructions" must be a string or JSON structure naming the question"#,
+        )),
+    }
+    typ
+}
+
+/// Checks `criteria` matches what the question `type` requires; collects
+/// every criteria fault of the question.
+fn validate_type_criteria(typ: &str, criteria: Option<&Value>, faults: &mut Vec<(String, String)>) {
+    let fault = |field: &str, hint: &str| (field.to_string(), hint.to_string());
     match (typ, criteria) {
-        ("choice", Some(Value::Object(c))) if c.len() < 2 => fail(
+        ("choice", Some(Value::Object(c))) if c.len() < 2 => faults.push(fault(
             ".criteria",
             "choice criteria requires at least 2 options; add more options to the criteria map",
-        ),
-        ("choice", Some(Value::Object(_))) => Ok(()),
-        ("choice", _) => fail(
+        )),
+        ("choice", Some(Value::Object(_))) => {}
+        ("choice", _) => faults.push(fault(
             ".criteria",
             r#"choice question requires "criteria" as an object of {option: description}; add criteria mapping each option name to a description"#,
-        ),
-        ("score", Some(Value::Array(a))) if a.len() >= 2 => Ok(()),
-        ("score", _) => fail(
+        )),
+        ("score", Some(Value::Array(a))) if a.len() >= 2 => {}
+        ("score", _) => faults.push(fault(
             ".criteria",
-            r#"score question requires "criteria" as an ordered array of at least two level descriptions; add criteria like ["low", "high"]"#,
-        ),
-        (_, None) => Ok(()),
+            r#"score question requires "criteria" as an ordered array of 2 to 10 level descriptions; add criteria like ["low", "high"]"#,
+        )),
+        (_, None) => {}
         (_, Some(Value::Object(c)))
             if c.len() == 2
                 && c.get("true").is_some_and(Value::is_string)
-                && c.get("false").is_some_and(Value::is_string) =>
-        {
-            Ok(())
-        }
-        _ => fail(
+                && c.get("false").is_some_and(Value::is_string) => {}
+        _ => faults.push(fault(
             ".criteria",
             "noul criteria must be an object of {true: description, false: description} (what yes and no mean); other shapes get HTTP 422 from the clef provider",
-        ),
+        )),
     }
 }
 
@@ -594,6 +660,44 @@ fn quota_exhausted(payload: &Value) -> bool {
         .any(|e| e["code"].as_u64().is_some_and(|c| QUOTA_CODES.contains(&c)))
 }
 
+/// The clef call failed: either the provider rejected the request as too long
+/// (exit 2 input error) or anything else (fallback, exit 3 environment error).
+#[derive(Debug)]
+pub enum CallError {
+    /// HTTP 422 `Request requires N tokens; the maximum is M`.
+    TokenLimit { required: u64, maximum: u64 },
+    /// The redacted fallback reason.
+    Other(String),
+}
+
+impl CallError {
+    /// The fallback reason text; a token limit never reaches the fallback path.
+    pub fn fallback(&self) -> String {
+        match self {
+            CallError::TokenLimit { .. } => "token limit".to_string(),
+            CallError::Other(text) => text.clone(),
+        }
+    }
+}
+
+/// `Some((required, maximum))` when status is 422 and `errors[].message` says
+/// `Request requires N tokens; the maximum is M`; `None` on any mismatch
+/// (status, wording, non-numeric counts).
+fn token_limit(status: u16, payload: &Value) -> Option<(u64, u64)> {
+    if status != 422 {
+        return None;
+    }
+    payload["errors"].as_array()?.iter().find_map(|e| {
+        let text = e["message"].as_str()?.strip_prefix("Request requires ")?;
+        let (required, text) = text.split_once(" tokens; the maximum is ")?;
+        let text = text.strip_suffix(" tokens").unwrap_or(text);
+        let text = text.strip_suffix('.').unwrap_or(text);
+        let required = required.parse::<u64>().ok()?;
+        let maximum = text.parse::<u64>().ok()?;
+        Some((required, maximum))
+    })
+}
+
 /// Unwrap the REST envelope to `{answers, model, usage}`; `success: false`
 /// or a non-empty `errors` becomes the error text.
 fn unwrap_envelope(status: u16, payload: &Value, model: &str) -> Result<Value, String> {
@@ -639,15 +743,23 @@ impl Clef {
     }
 
     /// One request with `model` injected; retries share one `timeout` budget
-    /// (default 30 s, 60 s with images). `Err` is the redacted fallback reason.
-    pub fn call(&self, body: &Value, timeout: Option<Duration>) -> Result<Value, String> {
-        let creds = credentials().ok_or(NO_CREDENTIALS)?;
+    /// (default 30 s, 60 s with images). `Err` is a token limit (input) or
+    /// the redacted fallback reason.
+    pub fn call(&self, body: &Value, timeout: Option<Duration>) -> Result<Value, CallError> {
+        let creds = credentials().ok_or_else(|| CallError::Other(NO_CREDENTIALS.to_string()))?;
         let mut body = body.clone();
         body["model"] = json!(self.model);
         let secs = if body.get("images").is_some() { 60 } else { 30 };
         let deadline = Instant::now() + timeout.unwrap_or(Duration::from_secs(secs));
         let left = || deadline.saturating_duration_since(Instant::now());
-        let url = [API, &creds.account_id, "ai/run/@cf/cloudflare", self.model].join("/");
+        let base = std::env::var(API_BASE_ENV).unwrap_or_else(|_| API.to_string());
+        let url = [
+            base,
+            creds.account_id.clone(),
+            "ai/run/@cf/cloudflare".into(),
+            self.model.into(),
+        ]
+        .join("/");
         let mut attempt = 0;
         let result = loop {
             let sent = (self.agent.post(&url).config())
@@ -656,8 +768,10 @@ impl Clef {
                 .header("Authorization", &format!("Bearer {}", creds.token))
                 .send_json(&body);
             let (delay, error) = match sent {
-                Err(ureq::Error::Timeout(t)) => break Err(format!("timeout: {t}")),
-                Err(e) => (retry_delay(None, attempt), e.to_string()),
+                Err(ureq::Error::Timeout(t)) => {
+                    break Err(CallError::Other(format!("timeout: {t}")));
+                }
+                Err(e) => (retry_delay(None, attempt), CallError::Other(e.to_string())),
                 Ok(mut response) => {
                     let status = response.status().as_u16();
                     let wait = (response.headers().get("retry-after"))
@@ -666,9 +780,15 @@ impl Clef {
                     let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
                     let result = unwrap_envelope(status, &payload, self.model);
                     if status != 429 || quota_exhausted(&payload) {
-                        break result;
+                        if let Some((required, maximum)) = token_limit(status, &payload) {
+                            break Err(CallError::TokenLimit { required, maximum });
+                        }
+                        break result.map_err(CallError::Other);
                     }
-                    let error = result.err().unwrap_or_else(|| format!("HTTP {status}"));
+                    let error = result
+                        .err()
+                        .map(CallError::Other)
+                        .unwrap_or_else(|| CallError::Other(format!("HTTP {status}")));
                     (retry_delay(wait, attempt), error)
                 }
             };
@@ -678,7 +798,10 @@ impl Clef {
             }
             attempt += 1;
         };
-        result.map_err(|e| redact(&e, &creds))
+        result.map_err(|e| match e {
+            other @ CallError::TokenLimit { .. } => other,
+            CallError::Other(text) => CallError::Other(redact(&text, &creds)),
+        })
     }
 }
 
@@ -780,7 +903,7 @@ mod tests {
         // Assert
         assert!(
             hint.starts_with(
-                r#"score question requires "criteria" as an ordered array of at least two"#
+                r#"score question requires "criteria" as an ordered array of 2 to 10"#
             ),
             "{hint}"
         );
@@ -973,6 +1096,110 @@ mod tests {
 
         // Assert
         assert_eq!(err, "Authentication error (HTTP 401)");
+    }
+
+    #[test]
+    fn validate_spec_collects_every_fault_of_one_question_in_order() {
+        // Arrange: the issue's cause-2 question, bad in five ways.
+        let spec = json!({
+            "type": "choice",
+            "question": "Which cache?",
+            "context": "single node",
+            "options": ["SQLite", "Redis"],
+        });
+
+        // Act
+        let faults = validate_spec("pick", &spec).unwrap_err();
+
+        // Assert: unknown fields sorted, then instructions, then criteria.
+        let fields: Vec<&str> = faults.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(
+            fields,
+            [
+                ".context",
+                ".options",
+                ".question",
+                ".instructions",
+                ".criteria"
+            ]
+        );
+        let hints: Vec<&str> = faults.iter().map(|(_, h)| h.as_str()).collect();
+        assert!(
+            hints[0].contains("unrecognized field \"context\""),
+            "{hints:?}"
+        );
+        assert!(
+            hints[1].contains("use \"criteria\", not \"options\""),
+            "{hints:?}"
+        );
+        assert!(hints[2].contains("use \"instructions\""), "{hints:?}");
+        assert!(
+            hints[3].contains("choice question requires \"instructions\""),
+            "{hints:?}"
+        );
+        assert!(
+            hints[4].contains("choice question requires \"criteria\""),
+            "{hints:?}"
+        );
+    }
+
+    #[test]
+    fn validate_spec_passes_when_every_named_fault_is_fixed() {
+        // Arrange
+        let spec = json!({
+            "type": "choice",
+            "instructions": "Which cache?",
+            "criteria": {"SQLite": "embedded", "Redis": "in-memory"},
+        });
+
+        // Act / Assert
+        assert_eq!(validate_spec("pick", &spec), Ok(()));
+    }
+
+    #[test]
+    fn score_criteria_over_ten_levels_names_the_range() {
+        // Arrange
+        let spec = json!({
+            "type": "score",
+            "instructions": "Rate it",
+            "criteria": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        });
+
+        // Act
+        let faults = validate_spec("rate", &spec).unwrap_err();
+
+        // Assert
+        assert!(
+            faults.iter().any(|(_, h)| h.contains("2 to 10")),
+            "{faults:?}"
+        );
+    }
+
+    #[test]
+    fn token_limit_parses_the_provider_message() {
+        // Arrange
+        let payload = json!({
+            "success": false,
+            "errors": [{"code": 0, "message": "Request requires 233432 tokens; the maximum is 65536"}],
+        });
+
+        // Act / Assert
+        assert_eq!(token_limit(422, &payload), Some((233432, 65536)));
+    }
+
+    #[test]
+    fn token_limit_ignores_mismatches() {
+        // Arrange
+        let payload = json!({"errors": [{"message": "Request requires 233432 tokens; the maximum is 65536"}]});
+        let garbled =
+            json!({"errors": [{"message": "Request requires many tokens; the maximum is some"}]});
+        let other_wording = json!({"errors": [{"message": "prompt is too long"}]});
+
+        // Act / Assert: wrong status, non-numeric counts, and other wording are all None.
+        assert_eq!(token_limit(400, &payload), None);
+        assert_eq!(token_limit(422, &garbled), None);
+        assert_eq!(token_limit(422, &other_wording), None);
+        assert_eq!(token_limit(422, &Value::Null), None);
     }
 
     /// Live: needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
