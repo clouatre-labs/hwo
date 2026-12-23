@@ -1,0 +1,15 @@
+# Accepted findings (furet-suppress.toml).
+# Created by `furet review --record`. Fingerprints cover rule id,
+# file path, line number, and normalized message (FNV-1a); a
+# moved finding no longer matches, so re-record to refresh
+# entries after upgrades or line shifts.
+#
+# Reviewed-and-accepted pre-existing hygiene/oversize-file findings
+# recorded by review gate decision on PR #107 (issue 106). Both files
+# were already over the 400-line threshold on main; splitting is
+# tracked as follow-up debt and is out of scope for this PR.
+[[findings]]
+fingerprint = "c49c3dff139ff57c"
+
+[[findings]]
+fingerprint = "e03175277f6cc876"
