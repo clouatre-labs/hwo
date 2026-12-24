@@ -375,3 +375,106 @@ fn check_with_an_unusable_log_dir_leaves_output_unchanged() {
         "{hint}"
     );
 }
+
+/// Each failed-check mode and the `reason` its journal row must carry.
+/// Each failed-check mode: name, file setup, expected `reason` and exit code.
+type FailedCheckMode<'a> = (&'a str, &'a dyn Fn(&PathBuf), &'a str, i32);
+
+const FAILED_CHECK_MODES: &[FailedCheckMode] = &[
+    ("missing", &|_: &PathBuf| {}, "missing", 2),
+    (
+        "not_json",
+        &|dir: &PathBuf| fs::write(dir.join("01b-research-guard.json"), "{").unwrap(),
+        "not_json",
+        2,
+    ),
+    (
+        "unreadable",
+        &|dir: &PathBuf| {
+            let path = dir.join("01b-research-guard.json");
+            fs::write(&path, "{}").unwrap();
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o000);
+            fs::set_permissions(&path, perms).unwrap();
+        },
+        "unreadable",
+        3,
+    ),
+];
+
+#[test]
+fn check_failure_rows_carry_the_reason_for_their_mode() {
+    for (name, setup, reason, code) in FAILED_CHECK_MODES {
+        // Arrange
+        let (repo, logs, dir) = repo();
+        setup(&dir);
+
+        // Act
+        let output = hwo(
+            &repo,
+            &logs,
+            &["handoff", "check", "guard", "--session", ID],
+        )
+        .output()
+        .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(*code), "{name}");
+        let rows = log_rows(&logs);
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!(rows[0]["stage"], "handoff", "{name}");
+        assert_eq!(rows[0]["session"], ID, "{name}");
+        assert_eq!(rows[0]["handoff"], "guard", "{name}");
+        assert_eq!(rows[0]["ok"], false, "{name}");
+        assert_eq!(fields(&rows[0]), Vec::<String>::new(), "{name}");
+        assert_eq!(rows[0]["reason"], *reason, "{name}");
+    }
+}
+
+#[test]
+fn pass_and_write_rows_carry_no_reason_key() {
+    // Arrange
+    let (repo, logs, dir) = repo();
+
+    // Act: one failed write (non-JSON stdin), one ok write, one ok check.
+    let failed_write = hwo(
+        &repo,
+        &logs,
+        &["handoff", "write", "build", "--session", ID],
+    )
+    .write_stdin("{")
+    .output()
+    .unwrap();
+    assert_eq!(failed_write.status.code(), Some(2));
+    let ok_write = hwo(
+        &repo,
+        &logs,
+        &["handoff", "write", "build", "--session", ID],
+    )
+    .write_stdin(
+        r#"{"summary":"s","files_changed":[],"test_results":{"passed":0,"failed":0,"skipped":0}}"#,
+    )
+    .output()
+    .unwrap();
+    assert_eq!(ok_write.status.code(), Some(0));
+    let ok_check = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "build", "--session", ID],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(ok_check.status.code(), Some(0));
+
+    // Assert: no row carries a `reason` key, whatever its `ok` or verb.
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 3);
+    for row in &rows {
+        assert!(row.get("reason").is_none(), "{row}");
+    }
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(rows[1]["ok"], true);
+    assert_eq!(rows[2]["ok"], true);
+    assert!(dir.join("03-build.json").exists());
+}
