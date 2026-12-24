@@ -490,17 +490,40 @@ fn session_dir(id: Option<u64>) -> Result<(session::Repo, u64, PathBuf), Outcome
     Ok((repo, session.id, session.dir))
 }
 
+/// Why a failed `handoff check` failed, on its decision-log row (SPEC §4).
+const REASON_MISSING: &str = "missing";
+const REASON_NOT_JSON: &str = "not_json";
+const REASON_UNREADABLE: &str = "unreadable";
+
 /// One decision-log row per `handoff check` or `handoff write` call, naming the fields
-/// the stderr hint names when invalid; any log failure is swallowed so stdout, stderr
-/// and the exit code of the handoff command stay unchanged.
-fn log_handoff(repo: &session::Repo, stage: Stage, id: u64, ok: bool, fields: &[String]) {
-    let row = json!({
-        "stage": "handoff",
-        "session": id.to_string(),
-        "handoff": stage.name(),
-        "ok": ok,
-        "fields": fields,
-    });
+/// the stderr hint names when invalid; `reason` names why a failed check failed, only
+/// on its row. Any log failure is swallowed so stdout, stderr and the exit code of the
+/// handoff command stay unchanged.
+fn log_handoff(
+    repo: &session::Repo,
+    stage: Stage,
+    id: u64,
+    ok: bool,
+    fields: &[String],
+    reason: Option<&str>,
+) {
+    let row = match reason {
+        Some(reason) => json!({
+            "stage": "handoff",
+            "session": id.to_string(),
+            "handoff": stage.name(),
+            "ok": ok,
+            "fields": fields,
+            "reason": reason,
+        }),
+        None => json!({
+            "stage": "handoff",
+            "session": id.to_string(),
+            "handoff": stage.name(),
+            "ok": ok,
+            "fields": fields,
+        }),
+    };
     let _ = log::append(row, Some(repo));
 }
 
@@ -579,14 +602,14 @@ fn write(stage: Stage, session: Option<u64>) -> Outcome {
     let value: Value = match serde_json::from_str(&input) {
         Ok(value) => value,
         Err(e) => {
-            log_handoff(&repo, stage, id, false, &[]);
+            log_handoff(&repo, stage, id, false, &[], None);
             return invalid(stage, "write", id, &format!("stdin is not JSON: {e}"));
         }
     };
     let valid = match validate(stage, &value) {
         Ok(valid) => valid,
         Err(errors) => {
-            log_handoff(&repo, stage, id, false, &paths(&errors));
+            log_handoff(&repo, stage, id, false, &paths(&errors), None);
             return invalid(stage, "write", id, &join_errors(&errors));
         }
     };
@@ -599,7 +622,7 @@ fn write(stage: Stage, session: Option<u64>) -> Outcome {
             "check permissions and free space in the session dir",
         );
     }
-    log_handoff(&repo, stage, id, true, &[]);
+    log_handoff(&repo, stage, id, true, &[], None);
     report(&path, stage)
 }
 
@@ -611,16 +634,22 @@ fn check(stage: Stage, session: Option<u64>) -> Outcome {
     let path = dir.join(stage.file());
     match validated(stage, &dir, id) {
         Ok(Some(_)) => {
-            log_handoff(&repo, stage, id, true, &[]);
+            log_handoff(&repo, stage, id, true, &[], None);
             report(&path, stage)
         }
         Ok(None) => {
-            log_handoff(&repo, stage, id, false, &[]);
+            log_handoff(&repo, stage, id, false, &[], Some(REASON_MISSING));
             missing(&path, stage)
         }
         Err((outcome, fields)) => {
-            if let Some(fields) = fields {
-                log_handoff(&repo, stage, id, false, &fields);
+            match &fields {
+                // Not JSON (empty field list) or invalid (named paths).
+                Some(fields) if fields.is_empty() => {
+                    log_handoff(&repo, stage, id, false, fields, Some(REASON_NOT_JSON));
+                }
+                Some(fields) => log_handoff(&repo, stage, id, false, fields, None),
+                // Unreadable: today no row is logged; log one with empty fields.
+                None => log_handoff(&repo, stage, id, false, &[], Some(REASON_UNREADABLE)),
             }
             outcome
         }
