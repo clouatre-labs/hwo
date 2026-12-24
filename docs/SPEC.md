@@ -150,6 +150,7 @@ Templates, thresholds and trigger patterns are Rust constants ported verbatim fr
 
   Byte limits only; the megapixel limit and the documented 13 MiB body limit are left to the API (decisions-judge-mcp verified in 2026-12 that Cloudflare accepts larger bodies). `gate visual` sends one image per request: no positional references, no batching, only the per-image limits apply. clef-2 is sensitive to image order and picks a wrong image when no abstention option exists, so `judge --help` tells authors to add a `none` option to any choice across images.
 - Token and account id redacted from every error string.
+- Sister implementation: furet (`clouatre-labs/furet.sh`, `src/decision/client.rs`) runs the same protocol as a deliberate minimal copy (clef-2 only, no images, one call, no retry, Layer-0 degrade). A shared crate was evaluated 2026-12-24 and rejected: the duplicated surface is ~250 lines of stable protocol, less than the release pipeline a crate would add. Protocol-level facts and fixes (endpoint, envelope, caps, provider error codes, e.g. the slash-in-choice-ID rejection, cloudflare/ai#702) apply to both repos; mirror them.
 
 ## 6. Architecture
 
@@ -160,7 +161,7 @@ src/main.rs        clap derive, JSON output, exit codes
 src/git.rs         std::process::Command wrappers for git and gh
 src/session.rs     new, resume, list, clean
 src/handoff.rs     stage schemas (schemars), validation, atomic write
-src/clef.rs        judge body normalization, images, request, retry, redaction
+src/clef/          judge command, model selection, body cap (mod.rs); normalization (normalize.rs), spec validation (validate.rs), images (images.rs), request, retry, redaction (client.rs)
 src/log.rs         jsonl append
 src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
 src/gates/{tier,premise,plan,visual,citation}.rs
