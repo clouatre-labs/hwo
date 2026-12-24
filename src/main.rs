@@ -133,6 +133,7 @@ fn usage_error(err: &clap::Error) -> Outcome {
 }
 
 fn main() -> ExitCode {
+    log::mark_start();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
