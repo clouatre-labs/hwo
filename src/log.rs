@@ -10,6 +10,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -56,13 +58,24 @@ fn label(repo: &Repo) -> Option<String> {
         .or_else(|| Some(repo.root.file_name()?.to_string_lossy().into_owned()))
 }
 
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Records the process start time; `main` calls this first so `duration_ms`
+/// covers stdin reads and the Clef call, not hwo alone.
+pub fn mark_start() {
+    let _ = START.set(Instant::now());
+}
+
 /// Appends `row` plus `timestamp`, `ts` (Unix seconds, read by
-/// `coder-stats.sh` for its window) and `repo` as one `write` with `O_APPEND`.
+/// `coder-stats.sh` for its window), `repo`, `version` and `duration_ms`
+/// (process start to row write) as one `write` with `O_APPEND`.
 pub fn append(mut row: Value, repo: Option<&Repo>) -> io::Result<()> {
     let now = jiff::Timestamp::now();
     row["timestamp"] = json!(format!("{now:.0}"));
     row["ts"] = json!(now.as_second());
     row["repo"] = json!(repo.and_then(label));
+    row["version"] = json!(env!("CARGO_PKG_VERSION"));
+    row["duration_ms"] = json!(START.get().map_or(0, |t| t.elapsed().as_millis() as u64));
     let path = path()?;
     let write = || {
         if let Some(dir) = path.parent() {
