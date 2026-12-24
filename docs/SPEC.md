@@ -26,6 +26,8 @@ Second gain: gate rules (thresholds, stop rules, fallback, log lines) move from 
 
 In: agent sessions on git worktrees, JSON handoffs between agents, Clef decision gates, a raw Clef passthrough.
 
+Provider JSON mode is advisory (Workers AI does not guarantee schema conformance); `hwo handoff check` is the authoritative validator. hwo owns the session state no harness provides (worktree, branch, handoff dir, phase and PR tracking); harness worktree ergonomics (`claude --worktree`, pi subagent isolation) complement it, not replace it.
+
 Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI and `gh` (issue snapshots in `session new`, the squash-merge lookup in `session clean`).
 
 ## 3. LLM-facing conventions
