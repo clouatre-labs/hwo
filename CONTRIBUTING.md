@@ -5,6 +5,15 @@
 - Install `git`, [`gh`](https://cli.github.com/), and GPG commit signing, with an SSH key registered on GitHub.
 - Verify authentication: `ssh -T git@github.com && gh auth status`.
 
+## Build & test
+
+```sh
+cargo build --release
+cargo test
+```
+
+Statement coverage needs `cargo-llvm-cov` and the `llvm-tools-preview` component: `cargo llvm-cov --summary-only`.
+
 ## Commits
 
 Follow [Conventional Commits](https://www.conventionalcommits.org/) (types per `.commitlintrc.yml`), GPG-signed with a [DCO](https://developercertificate.org/) sign-off:

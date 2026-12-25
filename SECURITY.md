@@ -24,6 +24,19 @@ Include in your report:
 
 Reporters who follow this process will be credited in the advisory unless they request otherwise.
 
+## Assurance case
+
+Controls in this repository and release pipeline support these claims:
+
+- **Memory and injection safety.** Written entirely in memory-safe Rust; no dynamic code execution and no shell interpolation. Inputs are typed (`clap`) and validated (`serde`/`schemars`); `hwo handoff check` is the authoritative validator (SPEC §2) and invalid input exits 2 with a hint.
+- **Failure containment.** Gates apply their documented fallback rule when Clef is unreachable; outbound network is limited to Cloudflare Workers AI and `gh` (SPEC §2).
+- **Supply chain.** Every dependency is pinned in `Cargo.lock`; release builds use `--locked`; `cargo-deny` checks advisories and licenses in CI; Renovate proposes updates; Actions are SHA-pinned and scanned with zizmor and actionlint.
+- **Release integrity.** Release tags are GPG-signed and verified before publish; binaries carry SHA-256 checksums and SLSA build provenance; crates.io publishing uses OIDC trusted publishing from the `release` Environment.
+- **Credential hygiene.** No credentials in the tree; Workers AI credentials are supplied at runtime via environment variables; CI runs a secret scan.
+- **Change control.** Branch rulesets require GPG-signed commits, the DCO, and the aggregate `CI Result` check; `CODEOWNERS` requires maintainer review on all paths and security-reviewer review on workflows.
+
+Residual risk: Clef model output is advisory; gate rules and fallback decisions run in tested code (`src/gates/`), and judge calls are logged for audit (SPEC §4).
+
 ## Scope
 
 This policy applies to code and configuration in this repository.
