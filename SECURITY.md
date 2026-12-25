@@ -37,6 +37,8 @@ Controls in this repository and release pipeline support these claims:
 
 Residual risk: Clef model output is advisory; gate rules and fallback decisions run in tested code (`src/gates/`), and judge calls are logged for audit (SPEC §4).
 
+Security self-review conducted 2026-12-25 covering trust boundaries, attack surface, inputs, and supply chain; findings folded into the controls above; no exploitable vulnerabilities identified.
+
 ## Scope
 
 This policy applies to code and configuration in this repository.
