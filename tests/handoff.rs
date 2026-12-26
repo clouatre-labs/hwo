@@ -215,6 +215,86 @@ fn check_invalid_file_hint_names_the_file_and_the_first_field() {
 }
 
 #[test]
+fn check_names_a_missing_consumer_read_field() {
+    // Arrange: one case per field a later step reads; retry_instructions only on a fail.
+    let scout = r#"{"recommendation":"a","conventions":[],"file_structure_summary":"s","premise":{"need":{"verdict":"sound","outcome":"o","evidence":["a"],"consumer":"c"},"now":{"verdict":"ready","preconditions":[]}},"existing_coverage":[]}"#;
+    let guard = r#"{"recommendation":"a","risk_analysis":[],"warnings":[],"issue_risk":{"outcome_alternative":"none"},"implementation_constraints":[],"guard_test_gaps":[]}"#;
+    let fail = r#"{"verdict":"fail","notes":"n","issues":[]}"#;
+    let cases = [
+        (
+            "scout",
+            "01a-research-scout.json",
+            scout.replace("existing_coverage", "x_coverage"),
+            "existing_coverage",
+        ),
+        (
+            "guard",
+            "01b-research-guard.json",
+            guard.replace("implementation_constraints", "x_constraints"),
+            "implementation_constraints",
+        ),
+        (
+            "guard",
+            "01b-research-guard.json",
+            guard.replace("guard_test_gaps", "x_gaps"),
+            "guard_test_gaps",
+        ),
+        (
+            "check",
+            "04-validation.json",
+            fail.to_string(),
+            "retry_instructions",
+        ),
+    ];
+    for (stage, file, body, field) in cases {
+        let (repo, logs, dir) = repo();
+        fs::write(dir.join(file), body).unwrap();
+
+        // Act
+        let output = hwo(&repo, &logs, &["handoff", "check", stage, "--session", ID])
+            .output()
+            .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(2), "{stage}: {field}");
+        let hint = stderr_json(&output)["hint"].as_str().unwrap().to_string();
+        assert!(
+            hint.contains(&format!("{field}: missing")),
+            "{stage}: {hint}"
+        );
+        let rows = log_rows(&logs);
+        assert_eq!(rows.len(), 1, "{stage}: {field}");
+        assert_eq!(fields(&rows[0]), vec![field.to_string()], "{stage}");
+    }
+}
+
+#[test]
+fn check_pass_passes_without_retry_instructions() {
+    // Arrange
+    let (repo, logs, dir) = repo();
+    fs::write(
+        dir.join("04-validation.json"),
+        r#"{"verdict":"pass","notes":"n","issues":[]}"#,
+    )
+    .unwrap();
+
+    // Act
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "check", "check", "--session", ID],
+    )
+    .output()
+    .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ok"], true);
+}
+
+#[test]
 fn check_missing_file_hints_to_respawn_author() {
     // Arrange
     let (repo, logs, _dir) = repo();
