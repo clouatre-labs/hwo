@@ -185,6 +185,8 @@ mod types {
     /// 01a-research-scout.json, written by coder-scout.
     #[derive(JsonSchema, Deserialize)]
     pub struct Scout {
+        /// Session id echoed from the orchestrator; optional.
+        session_id: Option<String>,
         /// Chosen approach and why.
         recommendation: String,
         /// Conventions the change must follow.
@@ -193,25 +195,69 @@ mod types {
         file_structure_summary: String,
         /// Premise verdicts for the premise gate.
         premise: Premise,
+        /// Files worth reading, each with path, line_range and role; optional.
+        #[serde(default)]
+        relevant_files: Vec<Value>,
+        /// Reusable implementation patterns found in the repo; optional.
+        #[serde(default)]
+        patterns: Vec<String>,
+        /// Candidate approaches with name, description, pros, cons, complexity and files touched; optional.
+        #[serde(default)]
+        approaches: Vec<Value>,
+        /// Test names and behaviors research already covers, each as name: behavior; may be empty.
+        existing_coverage: Vec<String>,
     }
 
     #[derive(JsonSchema, Deserialize)]
     pub struct IssueRisk {
         /// Better mechanism or outcome the issue forecloses, or none found.
         outcome_alternative: String,
+        /// References backing the alternative; optional.
+        #[serde(default)]
+        evidence: Vec<String>,
+    }
+
+    #[derive(JsonSchema, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TestGapTag {
+        /// Behavior reachable through the documented entry point.
+        HappyPath,
+        /// Behavior only reachable at a boundary or in a corner.
+        EdgeCase,
+    }
+
+    #[derive(JsonSchema, Deserialize)]
+    pub struct TestGap {
+        /// Production function or component the behavior belongs to.
+        function: String,
+        /// Observable predicate the tests must show.
+        predicate: String,
+        /// Whether the behavior is a happy path or an edge case.
+        tag: TestGapTag,
     }
 
     /// 01b-research-guard.json, written by coder-guard.
     #[derive(JsonSchema, Deserialize)]
     pub struct Guard {
+        /// Session id echoed from the orchestrator; optional.
+        session_id: Option<String>,
         /// Chosen approach and why.
         recommendation: String,
-        /// Risk assessment per approach.
+        /// Checks guard re-ran on scout findings, each with check and result; optional.
+        #[serde(default)]
+        scout_verification: Vec<Value>,
+        /// Risk assessment per approach; each item names the approach with risk level, breaking changes, blast radius, dependency risk, test gaps, rollback difficulty and edge cases.
         risk_analysis: Vec<Value>,
+        /// Overall safety rank of the chosen approach; optional.
+        safety_ranking: Option<String>,
         /// Critical warnings for the plan.
         warnings: Vec<Value>,
         /// Risk in the issue's own ask.
         issue_risk: IssueRisk,
+        /// Must and must-not rules the build inherits from guard; may be empty.
+        implementation_constraints: Vec<String>,
+        /// Test gaps scout missed; each item carries function, predicate and tag; may be empty.
+        guard_test_gaps: Vec<TestGap>,
     }
 
     #[derive(Default, JsonSchema, Deserialize)]
@@ -283,6 +329,8 @@ mod types {
     /// 03-build.json, written by coder-build.
     #[derive(JsonSchema, Deserialize)]
     pub struct Build {
+        /// Session id echoed from the orchestrator; optional.
+        session_id: Option<String>,
         /// Brief description of the change.
         summary: String,
         /// Files BUILD changed; CHECK stages exactly these.
@@ -312,14 +360,40 @@ mod types {
     /// 04-validation.json, written by coder-check.
     #[derive(JsonSchema, Deserialize)]
     pub struct Validation {
+        /// Session id echoed from the orchestrator; optional.
+        session_id: Option<String>,
         /// Overall verdict; PASS, PASS WITH NOTES and FAIL are stored lowercase.
         verdict: CheckVerdict,
         /// Summary of the validation.
         notes: String,
+        /// When validation ran; optional.
+        timestamp: Option<String>,
+        /// Feature branch the validation ran on; optional.
+        branch: Option<String>,
         /// Issues found; empty on a clean pass.
         issues: Vec<Value>,
         /// Pull request URL, null before one exists.
         pr_url: Option<String>,
+        /// What BUILD must redo on a fail; one actionable item per failing check; required and non-empty only when the verdict is fail.
+        retry_instructions: Option<String>,
+        /// Requirements the plan promised, for the record; optional.
+        #[serde(default)]
+        plan_requirements: Vec<String>,
+        /// Checks that ran, each with name, status and notes; optional.
+        #[serde(default)]
+        checks: Vec<Value>,
+        /// Plan and guard constraints verified against the diff, each with constraint, status and notes; optional.
+        #[serde(default)]
+        constraints_verified: Vec<Value>,
+        /// Count of security findings per severity; optional.
+        #[serde(default)]
+        security_summary: Map<String, Value>,
+        /// Security findings, each with severity, pattern id, description, file path and line number; optional.
+        #[serde(default)]
+        security_findings: Vec<Value>,
+        /// Changed-line counts against the plan budget; optional.
+        #[serde(default)]
+        line_count: Map<String, Value>,
     }
 }
 
@@ -359,6 +433,17 @@ pub fn schema(stage: Stage) -> Value {
         });
         schema["then"] = json!({ "required": PLAN_FULL_KEYS });
     }
+    if stage == Stage::Check {
+        // A fail must carry actionable retry instructions; a pass may omit them.
+        schema["if"] = json!({
+            "properties": {"verdict": {"const": "fail"}},
+            "required": ["verdict"],
+        });
+        schema["then"] = json!({
+            "required": ["retry_instructions"],
+            "properties": {"retry_instructions": {"type": "string", "minLength": 1}},
+        });
+    }
     schema
 }
 
@@ -374,7 +459,8 @@ fn strip(schema: &mut Value) {
 
 /// Validate a handoff body by deserializing it into the stage's type; returns it
 /// with a check verdict normalized, or the failing field as a `(path, reason)` pair,
-/// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the full tier.
+/// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the full tier, and
+/// (for a `fail` check) a blank `retry_instructions`.
 pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, String)>> {
     let mut value = value.clone();
     if stage == Stage::Check {
@@ -384,6 +470,9 @@ pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, Strin
         deserialize_stage(stage, &value).err().into_iter().collect();
     if stage == Stage::Plan {
         errors.extend(missing_plan_keys(&value));
+    }
+    if stage == Stage::Check {
+        errors.extend(missing_retry_instructions(&value));
     }
     if errors.is_empty() {
         Ok(value)
@@ -454,6 +543,20 @@ fn missing_plan_keys(value: &Value) -> Vec<(String, String)> {
         .iter()
         .filter(|key| !object.contains_key(**key))
         .map(|key| (key.to_string(), "missing".to_string()))
+        .collect()
+}
+
+/// `retry_instructions` when a `fail` body leaves it absent, null or blank; empty
+/// otherwise (a non-string value is already a deserialize error).
+fn missing_retry_instructions(value: &Value) -> Vec<(String, String)> {
+    let failed = value.get("verdict").and_then(Value::as_str) == Some("fail");
+    let populated = value
+        .get("retry_instructions")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    (failed && !populated)
+        .then(|| ("retry_instructions".to_string(), "missing".to_string()))
+        .into_iter()
         .collect()
 }
 
@@ -734,11 +837,13 @@ mod tests {
                 "premise": {
                     "need": {"verdict": "sound", "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
                     "now": {"verdict": "ready", "preconditions": []}
-                }
+                },
+                "existing_coverage": []
             }),
             Stage::Guard => json!({
                 "recommendation": "a", "risk_analysis": [], "warnings": [],
-                "issue_risk": {"outcome_alternative": "none found"}
+                "issue_risk": {"outcome_alternative": "none found"},
+                "implementation_constraints": [], "guard_test_gaps": []
             }),
             Stage::Plan => {
                 json!({"session_id": "1", "worktree": "/w", "branch": "b", "overview": "o"})
@@ -883,6 +988,9 @@ mod tests {
             // Arrange
             let mut input = minimal(Stage::Check);
             input["verdict"] = json!(prose);
+            if value == "fail" {
+                input["retry_instructions"] = json!("redo the failed check");
+            }
 
             // Act
             let out = validate(Stage::Check, &input).unwrap();
@@ -926,6 +1034,229 @@ mod tests {
 
         // Assert
         assert_eq!(out, r#"{"checks":[{"verdict":"PASS"}],"verdict":"fail"}"#);
+    }
+
+    /// A stage, how to drop one of its consumer-read required fields, and the
+    /// error's expected start.
+    type MissingCase = (Stage, fn(&mut Value), &'static str);
+
+    #[test]
+    fn missing_consumer_read_fields_name_themselves() {
+        // Arrange: a `fail` check body without `retry_instructions`.
+        let drop: [MissingCase; 4] = [
+            (
+                Stage::Scout,
+                |v: &mut Value| {
+                    v.as_object_mut().unwrap().remove("existing_coverage");
+                },
+                "existing_coverage: missing",
+            ),
+            (
+                Stage::Guard,
+                |v: &mut Value| {
+                    v.as_object_mut()
+                        .unwrap()
+                        .remove("implementation_constraints");
+                },
+                "implementation_constraints: missing",
+            ),
+            (
+                Stage::Guard,
+                |v: &mut Value| {
+                    v.as_object_mut().unwrap().remove("guard_test_gaps");
+                },
+                "guard_test_gaps: missing",
+            ),
+            (
+                Stage::Check,
+                |v: &mut Value| {
+                    v["verdict"] = json!("fail");
+                },
+                "retry_instructions: missing",
+            ),
+        ];
+        for (stage, break_it, expected) in drop {
+            let mut input = minimal(stage);
+            break_it(&mut input);
+
+            // Act
+            let err = join_errors(&validate(stage, &input).unwrap_err());
+
+            // Assert
+            assert!(err.starts_with(expected), "{}: {err}", stage.name());
+        }
+    }
+
+    #[test]
+    fn a_fail_check_requires_a_non_empty_retry_instruction() {
+        // Arrange: the minimal check body passes (verdict `pass`, no retry_instructions).
+        let input = minimal(Stage::Check);
+
+        // Act / Assert
+        assert_eq!(validate(Stage::Check, &input), Ok(input.clone()));
+
+        // Arrange: the same body with verdict `fail` and the field absent, null, blank.
+        let mut fail = minimal(Stage::Check);
+        fail["verdict"] = json!("fail");
+        let mut blank = fail.clone();
+        blank["retry_instructions"] = json!(null);
+        let mut whitespace = fail.clone();
+        whitespace["retry_instructions"] = json!("   ");
+
+        // Act / Assert: each names the field.
+        for body in [&fail, &blank, &whitespace] {
+            let err = join_errors(&validate(Stage::Check, body).unwrap_err());
+            assert!(err.starts_with("retry_instructions: missing"), "{err}");
+        }
+
+        // Arrange: an actionable instruction.
+        let mut actionable = fail;
+        actionable["retry_instructions"] = json!("add the missing regression test");
+
+        // Act / Assert
+        assert_eq!(validate(Stage::Check, &actionable), Ok(actionable));
+    }
+
+    #[test]
+    fn optional_consumer_fields_accept_their_documented_shapes() {
+        // Arrange: each stage's minimal body plus every optional field filled in.
+        let mut scout = minimal(Stage::Scout);
+        scout["session_id"] = json!("1798126580");
+        scout["relevant_files"] = json!([{"path": "a.rs", "line_range": "1-2", "role": "r"}]);
+        scout["patterns"] = json!(["helpers nested in generators"]);
+        scout["approaches"] = json!([{
+            "name": "n", "description": "d", "pros": [], "cons": [],
+            "complexity": "low", "files_touched": []
+        }]);
+
+        let mut guard = minimal(Stage::Guard);
+        guard["session_id"] = json!("1798126580");
+        guard["scout_verification"] = json!([{"check": "c", "result": "r"}]);
+        guard["risk_analysis"] = json!([{
+            "approach_name": "a", "risk_level": "low", "breaking_changes": "none",
+            "blast_radius": "one module", "dependency_risk": "none", "test_gaps": [],
+            "rollback_difficulty": "easy", "edge_cases": []
+        }]);
+        guard["safety_ranking"] = json!("1");
+        guard["issue_risk"]["evidence"] = json!(["a.rs:1"]);
+        guard["implementation_constraints"] = json!(["keep the helper pure"]);
+        guard["guard_test_gaps"] = json!([{
+            "function": "f", "predicate": "p", "tag": "edge_case"
+        }]);
+
+        let mut build = minimal(Stage::Build);
+        build["session_id"] = json!("1798126580");
+
+        let mut check = minimal(Stage::Check);
+        check["session_id"] = json!("1798126580");
+        check["timestamp"] = json!("2026-12-26T10:00:00Z");
+        check["branch"] = json!("feat/x");
+        check["plan_requirements"] = json!(["regression test"]);
+        check["checks"] = json!([{"name": "tests", "status": "pass", "notes": "n"}]);
+        check["constraints_verified"] = json!([{"constraint": "c", "status": "ok", "notes": "n"}]);
+        check["security_summary"] = json!({"critical": 0, "high": 0, "medium": 0, "low": 0});
+        check["security_findings"] = json!([{
+            "severity": "low", "pattern_id": "p", "description": "d",
+            "file_path": "a.rs", "line_number": 1
+        }]);
+        check["line_count"] = json!({
+            "code_lines": 1, "test_lines": 2, "total_lines": 3,
+            "budget_total_max": 50, "test_ratio": 0.5, "budget_test_ratio_max": 0.4,
+            "status": "ok"
+        });
+        check["retry_instructions"] = json!(null);
+
+        let cases = [
+            (Stage::Scout, scout),
+            (Stage::Guard, guard),
+            (Stage::Build, build),
+            (Stage::Check, check),
+        ];
+
+        // Act / Assert
+        for (stage, body) in cases {
+            assert_eq!(validate(stage, &body), Ok(body), "{}", stage.name());
+        }
+    }
+
+    #[test]
+    fn check_schema_requires_retry_instructions_on_fail() {
+        // Arrange / Act
+        let check = schema(Stage::Check);
+
+        // Assert
+        assert_eq!(check["if"]["properties"]["verdict"]["const"], json!("fail"));
+        assert_eq!(check["if"]["required"], json!(["verdict"]));
+        assert_eq!(check["then"]["required"], json!(["retry_instructions"]));
+        assert_eq!(
+            check["then"]["properties"]["retry_instructions"],
+            json!({"type": "string", "minLength": 1})
+        );
+        assert!(
+            !check["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("retry_instructions"))
+        );
+    }
+
+    #[test]
+    fn schema_lists_the_consumer_read_fields() {
+        // Arrange
+        let cases = [
+            (
+                Stage::Scout,
+                &[
+                    "session_id",
+                    "relevant_files",
+                    "patterns",
+                    "approaches",
+                    "existing_coverage",
+                ][..],
+            ),
+            (
+                Stage::Guard,
+                &[
+                    "session_id",
+                    "scout_verification",
+                    "safety_ranking",
+                    "implementation_constraints",
+                    "guard_test_gaps",
+                ][..],
+            ),
+            (Stage::Build, &["session_id"][..]),
+            (
+                Stage::Check,
+                &[
+                    "session_id",
+                    "timestamp",
+                    "branch",
+                    "plan_requirements",
+                    "checks",
+                    "constraints_verified",
+                    "security_summary",
+                    "security_findings",
+                    "line_count",
+                    "retry_instructions",
+                ][..],
+            ),
+        ];
+
+        // Act / Assert
+        for (stage, fields) in cases {
+            let schema = schema(stage);
+            for field in fields {
+                assert!(
+                    schema["properties"].get(field).is_some(),
+                    "{}: {field}",
+                    stage.name()
+                );
+            }
+        }
+        assert!(
+            schema(Stage::Guard)["$defs"]["IssueRisk"]["properties"]["evidence"].is_object(),
+            "issue_risk.evidence described"
+        );
     }
 
     #[test]

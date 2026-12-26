@@ -209,6 +209,7 @@ fn premise(repo: &TempDir, logs: &TempDir, need: &str, now: &str) -> Command {
             "need": {"verdict": need, "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
             "now": {"verdict": now, "preconditions": []},
         },
+        "existing_coverage": [],
     });
     let dir = repo.path().join(".git/hwo").join(ID);
     fs::write(dir.join("01a-research-scout.json"), scout.to_string()).unwrap();
