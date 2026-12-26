@@ -91,7 +91,7 @@ impl Stage {
 
 /// Stage types: schemars derives the schema from them and `validate` deserializes
 /// a body into them, then drops it, so fields are never read.
-#[allow(dead_code)]
+#[expect(dead_code)]
 mod types {
     use schemars::JsonSchema;
     use serde::Deserialize;

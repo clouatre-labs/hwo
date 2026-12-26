@@ -15,7 +15,7 @@ mod tests {
     #[test]
     fn mocked_api_errors_route_to_expected_exits() {
         // Arrange: (status line, payload, expected code, expected hint parts, expected error part)
-        #[allow(clippy::type_complexity)]
+        #[expect(clippy::type_complexity)]
         let cases: [(&str, &str, i32, Option<[&str; 3]>, Option<&str>); 2] = [
             (
                 "HTTP/1.1 422 Unprocessable Entity",
