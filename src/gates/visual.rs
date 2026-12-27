@@ -136,7 +136,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
             Value::Object(answers)
         },
         error: (!errors.is_empty()).then(|| errors.join("; ")),
-        disagreement: defect,
+        disagreement: Some(defect),
         extra: json!({ "flagged": verdict.flagged, "noul_max": verdict.noul_max }),
     };
     if pages.is_empty() {

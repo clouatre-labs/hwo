@@ -317,7 +317,7 @@ fn premise_fallback_proceeds_on_a_sound_scout() {
     assert_eq!(report["verdict"], "sound");
     assert_eq!(report["answers"], Value::Null);
     assert_eq!(report["fallback"], false);
-    assert_eq!(report["disagreement"], false);
+    assert!(report.get("disagreement").is_none());
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["stage"], "premise");
@@ -345,7 +345,7 @@ fn a_diverges_scout_skips_the_call_and_proceeds() {
     assert_eq!(report["verdict"], "diverges");
     assert_eq!(report["answers"], Value::Null);
     assert_eq!(report["fallback"], false);
-    assert_eq!(report["disagreement"], false);
+    assert!(report.get("disagreement").is_none());
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["stage"], "premise");

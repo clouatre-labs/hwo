@@ -259,7 +259,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         proposal: json!(proposal),
         answers,
         error,
-        disagreement: !disagreements.is_empty(),
+        disagreement: Some(!disagreements.is_empty()),
         extra: json!({
             "verdict": verdict,
             "disagreements": disagreements,

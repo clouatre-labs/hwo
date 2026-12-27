@@ -18,8 +18,6 @@ use crate::{Code, Outcome, handoff::Stage};
 pub const WORDING_VERSION: u32 = 2;
 /// `x-gate-rules.stop_threshold`.
 const STOP_THRESHOLD: f64 = 0.3;
-/// `x-gate-rules.disagreement_threshold`.
-const DISAGREEMENT_THRESHOLD: f64 = 0.3;
 /// `x-gate-rules.question`, verbatim.
 const QUESTION: &str = "Is the issue's premise consistent with this evidence?";
 const DIRECTION: &str = "Which direction does the evidence support?";
@@ -104,21 +102,13 @@ pub fn questions(scout: &Value, guard: Option<&Value>, issue_ask: &str) -> Value
 }
 
 /// Stop rules, decided by the noul arm only: scout falsified/blocked stops at
-/// noul <= 0.3, else softens to diverges; scout sound or diverges proceeds. On
-/// sound, noul <= 0.3 or a `proceed_with_deviation` choice is a disagreement.
-/// Returns `(verdict, decision, disagreement)`.
-pub fn decide(proposed: Verdict, consistent: f64, deviates: bool) -> (Verdict, &'static str, bool) {
+/// noul <= 0.3, else softens to diverges; scout sound or diverges proceeds.
+/// Returns `(verdict, decision)`.
+pub fn decide(proposed: Verdict, consistent: f64) -> (Verdict, &'static str) {
     match proposed {
-        Verdict::Falsified | Verdict::Blocked if consistent <= STOP_THRESHOLD => {
-            (proposed, "stop", false)
-        }
-        Verdict::Falsified | Verdict::Blocked => (Verdict::Diverges, "soften", false),
-        Verdict::Sound => (
-            proposed,
-            "proceed",
-            consistent <= DISAGREEMENT_THRESHOLD || deviates,
-        ),
-        Verdict::Diverges => (proposed, "proceed", false),
+        Verdict::Falsified | Verdict::Blocked if consistent <= STOP_THRESHOLD => (proposed, "stop"),
+        Verdict::Falsified | Verdict::Blocked => (Verdict::Diverges, "soften"),
+        Verdict::Sound | Verdict::Diverges => (proposed, "proceed"),
     }
 }
 
@@ -145,28 +135,21 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         ));
     };
     // A `sound` or `diverges` scout proceeds whatever the noul answers: skip the call.
-    let (verdict, decision, disagreement, answer, answers, error) =
+    let (verdict, decision, answer, answers, error) =
         if matches!(proposed, Verdict::Sound | Verdict::Diverges) {
             let (verdict, decision) = fallback(proposed);
-            (verdict, decision, false, None, Value::Null, None)
+            (verdict, decision, None, Value::Null, None)
         } else {
             let (answer, answers, error) = ctx.judged(
                 &questions(&scout, guard.as_ref(), &text),
                 Answer::parse,
                 "a valid `premise_consistent` noul and `direction` choice",
             );
-            let (verdict, decision, disagreement) = match &answer {
-                Some(answer) => decide(
-                    proposed,
-                    answer.consistent,
-                    answer.direction == "proceed_with_deviation",
-                ),
-                None => {
-                    let (verdict, decision) = fallback(proposed);
-                    (verdict, decision, false)
-                }
+            let (verdict, decision) = match &answer {
+                Some(answer) => decide(proposed, answer.consistent),
+                None => fallback(proposed),
             };
-            (verdict, decision, disagreement, answer, answers, error)
+            (verdict, decision, answer, answers, error)
         };
     let row = json!({
         "issue": issue_field(&issues),
@@ -183,7 +166,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         proposal: json!(proposed),
         answers,
         error,
-        disagreement,
+        disagreement: None,
         extra: json!({ "verdict": verdict }),
     }
     .emit(ctx, row)
@@ -226,59 +209,30 @@ mod tests {
     fn falsified_or_blocked_stops_at_or_below_threshold() {
         // Arrange / Act / Assert
         assert_eq!(
-            decide(Verdict::Falsified, 0.3, false),
-            (Verdict::Falsified, "stop", false)
+            decide(Verdict::Falsified, 0.3),
+            (Verdict::Falsified, "stop")
         );
-        assert_eq!(
-            decide(Verdict::Blocked, 0.1, false),
-            (Verdict::Blocked, "stop", false)
-        );
+        assert_eq!(decide(Verdict::Blocked, 0.1), (Verdict::Blocked, "stop"));
     }
 
     #[test]
     fn falsified_or_blocked_softens_above_threshold() {
         // Arrange / Act / Assert
         assert_eq!(
-            decide(Verdict::Falsified, 0.31, false),
-            (Verdict::Diverges, "soften", false)
+            decide(Verdict::Falsified, 0.31),
+            (Verdict::Diverges, "soften")
         );
-        assert_eq!(
-            decide(Verdict::Blocked, 0.9, false),
-            (Verdict::Diverges, "soften", false)
-        );
+        assert_eq!(decide(Verdict::Blocked, 0.9), (Verdict::Diverges, "soften"));
     }
 
     #[test]
-    fn sound_proceeds_regardless_and_low_noul_is_disagreement() {
+    fn sound_or_diverges_proceeds_whatever_the_answers() {
         // Arrange / Act / Assert
+        assert_eq!(decide(Verdict::Sound, 0.9), (Verdict::Sound, "proceed"));
+        assert_eq!(decide(Verdict::Sound, 0.3), (Verdict::Sound, "proceed"));
         assert_eq!(
-            decide(Verdict::Sound, 0.9, false),
-            (Verdict::Sound, "proceed", false)
-        );
-        assert_eq!(
-            decide(Verdict::Sound, 0.3, false),
-            (Verdict::Sound, "proceed", true)
-        );
-        assert_eq!(
-            decide(Verdict::Diverges, 0.0, false),
-            (Verdict::Diverges, "proceed", false)
-        );
-    }
-
-    #[test]
-    fn deviation_choice_on_sound_is_disagreement_only() {
-        // Arrange / Act / Assert
-        assert_eq!(
-            decide(Verdict::Sound, 0.9, true),
-            (Verdict::Sound, "proceed", true)
-        );
-        assert_eq!(
-            decide(Verdict::Diverges, 0.9, true),
-            (Verdict::Diverges, "proceed", false)
-        );
-        assert_eq!(
-            decide(Verdict::Falsified, 0.1, true),
-            (Verdict::Falsified, "stop", false)
+            decide(Verdict::Diverges, 0.0),
+            (Verdict::Diverges, "proceed")
         );
     }
 
