@@ -421,9 +421,17 @@ fn citation(repo: &TempDir, logs: &TempDir, claims: &Value) -> Command {
 fn citation_fallback_keeps_a_mechanical_fail_and_logs_one_row() {
     // Arrange
     let (repo, logs) = repo();
+    let tree = repo.path().join(".worktrees").join(ID);
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("srca.rs"), "l1\nl2\nl3\n").unwrap();
+    fs::write(
+        tree.join("srcb.rs"),
+        (1..=9).map(|n| format!("l{n}\n")).collect::<String>(),
+    )
+    .unwrap();
     let claims = json!({"claims": [
-        {"anchor": "src/a.rs:3", "claim": "a", "verified": true},
-        {"anchor": "src/b.rs:9", "claim": "b", "verified": false},
+        {"anchor": "srca.rs:3", "claim": "a", "verified": true},
+        {"anchor": "srcb.rs:9", "claim": "b", "verified": false},
     ]});
 
     // Act
@@ -468,6 +476,31 @@ fn citation_fails_on_rejected_anchors_without_sending_them() {
     let rejected = report["rejected_anchors"].as_array().unwrap();
     assert_eq!(rejected[0]["reason"], "outside the worktree");
     assert_eq!(rejected[1]["anchor"], "README.md");
+}
+
+#[test]
+fn citation_rejects_missing_and_out_of_range_anchors_without_sending_them() {
+    // Arrange
+    let (repo, logs) = repo();
+    let tree = repo.path().join(".worktrees").join(ID);
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("README.md"), "l1\n").unwrap();
+    let claims = json!({"claims": [
+        {"anchor": "gone.rs:1", "claim": "a", "verified": true},
+        {"anchor": "README.md:9999", "claim": "b", "verified": true},
+    ]});
+
+    // Act
+    let output = citation(&repo, &logs, &claims).output().unwrap();
+
+    // Assert: nothing was sent, so no call and no fallback; each unreadable anchor fails
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["fallback"], false);
+    assert_eq!(report["decision"], "fail");
+    let rejected = report["rejected_anchors"].as_array().unwrap();
+    assert_eq!(rejected[0]["reason"], "missing file");
+    assert_eq!(rejected[1]["reason"], "start line past end of file");
 }
 
 #[test]
