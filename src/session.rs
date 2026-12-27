@@ -573,6 +573,7 @@ fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value,
     if let Some(b) = &branch {
         git(&repo.root, &["branch", "-D", b])?;
     }
+    remove_placeholder(&repo, &s, base)?;
     if purge && s.dir.exists() {
         fs::remove_dir_all(&s.dir).map_err(|e| io_fail(&s.dir, &e))?;
     }
@@ -582,6 +583,23 @@ fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value,
         "branch_removed": branch,
         "purged": purge,
     }))
+}
+
+/// Deletes the `feat/session-<id>` branch `new` created, left behind when the worktree moved
+/// to another branch; kept when `origin/<base>` does not contain its tip.
+fn remove_placeholder(repo: &Repo, s: &Session, base: &str) -> Result<(), Outcome> {
+    let local = format!("refs/heads/{}", s.branch);
+    let origin = format!("refs/remotes/origin/{base}");
+    if s.branch != base
+        && repo.branch_exists(&s.branch)?
+        && git_ok(
+            &repo.root,
+            &["merge-base", "--is-ancestor", &local, &origin],
+        )?
+    {
+        git(&repo.root, &["branch", "-D", &s.branch])?;
+    }
+    Ok(())
 }
 
 /// Refuses (exit 1) a clean that would lose work: a broken or dirty worktree, a detached

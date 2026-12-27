@@ -495,6 +495,48 @@ fn clean_refuses_unmerged_branch() {
 }
 
 #[test]
+fn clean_removes_the_placeholder_branch_after_a_rename() {
+    // Arrange: the worktree moved from `feat/session-<id>` to the plan's branch.
+    let fx = Fixture::new();
+    let report = fx.new_session();
+    let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
+    fx.git(&worktree, &["checkout", "-q", "-B", "12-plan"]);
+
+    // Act
+    let cleaned = stdout_json(&fx.hwo(&["clean", &id(&report)]));
+
+    // Assert
+    assert_eq!(cleaned["branch_removed"], "12-plan");
+    assert_eq!(fx.git(&fx.repo, &["branch", "--list", "feat/*"]), "");
+}
+
+#[test]
+fn clean_keeps_a_placeholder_branch_with_unmerged_commits() {
+    // Arrange: the placeholder holds a commit `origin/main` lacks; the plan's branch is merged.
+    for force in [false, true] {
+        let fx = Fixture::new();
+        let report = fx.new_session();
+        let id = id(&report);
+        let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
+        fx.commit(&worktree, "work");
+        fx.git(
+            &worktree,
+            &["checkout", "-q", "-B", "12-plan", "origin/main"],
+        );
+
+        // Act
+        let mut args = vec!["clean", id.as_str()];
+        args.extend(force.then_some("--force"));
+        let cleaned = stdout_json(&fx.hwo(&args));
+
+        // Assert
+        assert_eq!(cleaned["branch_removed"], "12-plan");
+        let kept = fx.git(&fx.repo, &["branch", "--list", "feat/*"]);
+        assert!(kept.contains(&format!("feat/session-{id}")), "{kept}");
+    }
+}
+
+#[test]
 fn unknown_id_exits_two_with_hint_listing_sessions() {
     // Arrange
     let fx = Fixture::new();
