@@ -144,30 +144,30 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
             "re-spawn coder-scout: premise.need.verdict must be sound|diverges|falsified and premise.now.verdict must be ready|blocked",
         ));
     };
-    // A `diverges` scout proceeds whatever the noul answers: skip the call.
-    let (verdict, decision, disagreement, answer, answers, error) = if proposed == Verdict::Diverges
-    {
-        let (verdict, decision) = fallback(proposed);
-        (verdict, decision, false, None, Value::Null, None)
-    } else {
-        let (answer, answers, error) = ctx.judged(
-            &questions(&scout, guard.as_ref(), &text),
-            Answer::parse,
-            "a valid `premise_consistent` noul and `direction` choice",
-        );
-        let (verdict, decision, disagreement) = match &answer {
-            Some(answer) => decide(
-                proposed,
-                answer.consistent,
-                answer.direction == "proceed_with_deviation",
-            ),
-            None => {
-                let (verdict, decision) = fallback(proposed);
-                (verdict, decision, false)
-            }
+    // A `sound` or `diverges` scout proceeds whatever the noul answers: skip the call.
+    let (verdict, decision, disagreement, answer, answers, error) =
+        if matches!(proposed, Verdict::Sound | Verdict::Diverges) {
+            let (verdict, decision) = fallback(proposed);
+            (verdict, decision, false, None, Value::Null, None)
+        } else {
+            let (answer, answers, error) = ctx.judged(
+                &questions(&scout, guard.as_ref(), &text),
+                Answer::parse,
+                "a valid `premise_consistent` noul and `direction` choice",
+            );
+            let (verdict, decision, disagreement) = match &answer {
+                Some(answer) => decide(
+                    proposed,
+                    answer.consistent,
+                    answer.direction == "proceed_with_deviation",
+                ),
+                None => {
+                    let (verdict, decision) = fallback(proposed);
+                    (verdict, decision, false)
+                }
+            };
+            (verdict, decision, disagreement, answer, answers, error)
         };
-        (verdict, decision, disagreement, answer, answers, error)
-    };
     let row = json!({
         "issue": issue_field(&issues),
         "verdict": verdict,

@@ -309,11 +309,24 @@ fn premise_fallback_proceeds_on_a_sound_scout() {
     // Act
     let output = premise(&repo, &logs, "sound", "ready").output().unwrap();
 
-    // Assert
+    // Assert: the verdict stands, no call and no fallback, one log row
     assert_eq!(output.status.code(), Some(0));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["gate"], "premise");
     assert_eq!(report["decision"], "proceed");
-    assert_eq!(report["fallback"], true);
+    assert_eq!(report["verdict"], "sound");
+    assert_eq!(report["answers"], Value::Null);
+    assert_eq!(report["fallback"], false);
+    assert_eq!(report["disagreement"], false);
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "premise");
+    assert_eq!(rows[0]["verdict"], "sound");
+    assert_eq!(rows[0]["gate_decision"], "proceed");
+    assert_eq!(rows[0]["direction"], Value::Null);
+    assert_eq!(rows[0]["consistent"], Value::Null);
+    assert_eq!(rows[0]["fallback"], false);
+    assert!(rows[0]["wording_version"].is_u64());
 }
 
 #[test]
@@ -410,7 +423,7 @@ fn unknown_model_exits_two_in_any_gate() {
     let (repo, logs) = repo();
 
     // Act
-    let by_env = premise(&repo, &logs, "sound", "ready")
+    let by_env = premise(&repo, &logs, "falsified", "ready")
         .env("HWO_MODEL", "gpt")
         .output()
         .unwrap();
