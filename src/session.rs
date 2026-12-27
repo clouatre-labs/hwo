@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Subcommand;
 use serde_json::{Value, json};
@@ -312,6 +312,69 @@ fn phase(progress: &Value) -> Value {
 /// Ids tried per `new` before giving up, so a persistent failure cannot loop.
 const MAX_IDS: u64 = 32;
 
+/// Longest a session waits for a sibling holding the worktree lock before failing.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// Pause between attempts to create the worktree lock while a sibling holds it.
+const LOCK_POLL: Duration = Duration::from_millis(25);
+/// A lock older than this belongs to a crashed process and may be taken over.
+const LOCK_STALE: Duration = Duration::from_secs(600);
+
+/// Serializes `git worktree prune` against in-flight `git worktree add` calls: a
+/// sibling prune must not delete an add's half-created admin dir before git writes
+/// its transient `locked` guard. Acquired with create-new semantics (one holder
+/// wins), released best-effort on Drop, including on early returns and panics.
+/// Lives beside `hwo/` under the common dir so acquisition needs no parent dir.
+struct WorktreeLock(PathBuf);
+
+impl WorktreeLock {
+    /// Blocks up to `LOCK_WAIT` for a sibling's critical section, takes over a
+    /// crashed lock past `LOCK_STALE`, and fails with exit 3 on timeout.
+    fn acquire(repo: &Repo) -> Result<Self, Outcome> {
+        let dir = repo.common.join("hwo-lock");
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match fs::create_dir(&dir) {
+                Ok(()) => {
+                    let _ = fs::write(dir.join("stamp"), unix_now().to_string());
+                    return Ok(Self(dir));
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io_fail(&dir, &e)),
+            }
+            if Self::stale(&dir) {
+                let _ = fs::remove_dir_all(&dir);
+            } else if Instant::now() >= deadline {
+                return Err(Outcome::fail(
+                    Code::Unavailable,
+                    format!("another session holds the worktree lock {}", dir.display()),
+                    format!(
+                        "when the other session finishes, or if it crashed, remove {}, then rerun",
+                        dir.display()
+                    ),
+                ));
+            } else {
+                std::thread::sleep(LOCK_POLL);
+            }
+        }
+    }
+
+    /// True when the lock's stamp (or the dir itself) is old enough to belong to
+    /// a crashed process.
+    fn stale(dir: &Path) -> bool {
+        fs::metadata(dir.join("stamp"))
+            .or_else(|_| fs::metadata(dir))
+            .and_then(|m| m.modified())
+            .ok()
+            .is_some_and(|t| t.elapsed().unwrap_or_default() >= LOCK_STALE)
+    }
+}
+
+impl Drop for WorktreeLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn new(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome> {
     if task.is_some_and(|t| t.trim().is_empty()) {
         return Err(Outcome::fail(
@@ -321,7 +384,10 @@ fn new(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome>
         ));
     }
     let repo = Repo::discover()?;
-    git(&repo.root, &["worktree", "prune"])?;
+    {
+        let _lock = WorktreeLock::acquire(&repo)?;
+        git(&repo.root, &["worktree", "prune"])?;
+    }
     fetch(&repo, base)?;
     // Snapshot before any worktree exists so a gh failure leaves nothing behind.
     let snapshots = issues
@@ -337,7 +403,10 @@ fn new(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome>
             gh(&repo.root, &args).map(|body| (n, body))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let session = add_worktree(&repo, &format!("origin/{base}"))?;
+    let session = {
+        let _lock = WorktreeLock::acquire(&repo)?;
+        add_worktree(&repo, &format!("origin/{base}"))?
+    };
     exclude_worktrees(&repo)?;
     fs::create_dir_all(&session.dir).map_err(|e| io_fail(&session.dir, &e))?;
     for (n, body) in snapshots {
@@ -429,6 +498,9 @@ fn exclude_worktrees(repo: &Repo) -> Result<(), Outcome> {
 
 fn resume(id: Option<u64>) -> Result<Value, Outcome> {
     let (repo, s) = resolve(id)?;
+    // One critical section: the prune must not run inside a sibling's add window,
+    // and the detached-path add must not lose its admin dir to a sibling prune.
+    let _lock = WorktreeLock::acquire(&repo)?;
     git(&repo.root, &["worktree", "prune"])?;
     if !s.attached() {
         if !repo.branch_exists(&s.branch)? {
@@ -444,6 +516,7 @@ fn resume(id: Option<u64>) -> Result<Value, Outcome> {
         let path = s.worktree.display().to_string();
         git(&repo.root, &["worktree", "add", &path, &s.branch])?;
     }
+    drop(_lock);
     fs::create_dir_all(&s.dir).map_err(|e| io_fail(&s.dir, &e))?;
     let branch = s.current_branch(&repo, s.attached())?;
     Ok(s.report(branch.as_deref(), &s.issues()))
@@ -493,6 +566,7 @@ fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value,
         git(&repo.root, &args)?;
     } else if broken {
         fs::remove_dir_all(&s.worktree).map_err(|e| io_fail(&s.worktree, &e))?;
+        let _lock = WorktreeLock::acquire(&repo)?;
         git(&repo.root, &["worktree", "prune"])?;
     }
     let branch = head.filter(|b| b != base);
