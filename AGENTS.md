@@ -24,6 +24,7 @@ Toolchain: `rust-toolchain.toml`. Dependencies: `Cargo.toml`, with rationale and
 - Runners: `ubuntu-26.04-arm` (public repo; `oci-arm` if private), except the macOS release build on `macos-26`.
 - Add new check jobs to `CI Result`'s `needs` in `.github/workflows/ci.yml`.
 - Verify APIs and versions against installed packages or live docs before citing them.
+- Changing a gate's output surface: update the coder-skill consumer (`clouatre-labs/agentic-coder-skill`) in the same cycle and label breaking output changes `breaking-change`.
 
 ## CLI conventions
 
