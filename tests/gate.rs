@@ -167,6 +167,8 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     }
     assert_eq!(rows[0]["stage"], "tier");
     assert_eq!(rows[0]["issue"], 7);
+    assert_eq!(rows[0]["files"], 1);
+    assert_eq!(rows[0]["lines"], 40);
     assert_eq!(rows[0]["model"], "clef-2");
     let error = rows[0]["error"].as_str().unwrap();
     assert!(error.contains("CLOUDFLARE_API_TOKEN"), "{error}");
@@ -211,6 +213,8 @@ fn a_mechanical_ceiling_skips_the_call_and_escalates() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["stage"], "tier");
     assert_eq!(rows[0]["tier"], "full");
+    assert_eq!(rows[0]["files"], 2);
+    assert_eq!(rows[0]["lines"], 10);
     assert_eq!(rows[0]["gate_decision"], "escalate");
     assert_eq!(rows[0]["noul"], Value::Null);
     assert_eq!(rows[0]["fallback"], false);
