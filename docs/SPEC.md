@@ -48,7 +48,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 - Session resolution: `--session <id>`, else inferred when the cwd is inside `.worktrees/<id>`. Delegates never pass paths they can infer.
 - Every `--help` ends with one runnable example.
 
-## 4. Storage (zero config, no locks)
+## 4. Storage (zero config)
 
 | Data | Location | Why |
 |---|---|---|
@@ -60,7 +60,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 - Unlike gates, a handoff log append failure is swallowed: `hwo handoff` never reports `log_error`, so its stdout, stderr and exit code never depend on whether the log is writable.
 - The log dir is never relative: a relative `HWO_LOG_DIR` or `XDG_STATE_HOME` is ignored, and without `HOME` the account's home directory is used; when none is known the append fails and the command reports `log_error`.
 - Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`). No random source.
-- Concurrency: `new` skips ids whose worktree or branch `feat/session-<id>` exists, then claims an id atomically by creating its session dir `<git-common-dir>/hwo/<id>` (`mkdir`, which fails if it exists, so a lost race moves on to the next id); it tries at most 32 ids, then exits 3. A failed `git branch` removes the claimed dir; a failed `git worktree add` removes any worktree it left, deletes that branch and the claimed dir; both exit 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). No lock files.
+- Concurrency: `new` skips ids whose worktree or branch `feat/session-<id>` exists, then claims an id atomically by creating its session dir `<git-common-dir>/hwo/<id>` (`mkdir`, which fails if it exists, so a lost race moves on to the next id); it tries at most 32 ids, then exits 3. A failed `git branch` removes the claimed dir; a failed `git worktree add` removes any worktree it left, deletes that branch and the claimed dir; both exit 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. Handoff writes are atomic (temp file, `fsync`, `rename`). `git worktree prune` is serialized against in-flight `git worktree add` by a transient lock dir `<git-common-dir>/hwo-lock` (create-new, so one holder wins; released by Drop on exit, including early returns and panics): `new` holds it around its prune and around its add (two sections), `resume` holds one section across its prune and its detached-path add, and `clean` holds it only around the broken-worktree prune. A waiter is bounded at 10 s polling every 25 ms; on timeout it exits 3 with a hint naming the lock dir and to remove it, then rerun. A lock whose stamp (or the dir itself) is older than 600 s belongs to a crashed process and is taken over.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json` and `task.md`.
 
 ## 5. Commands

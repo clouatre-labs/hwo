@@ -55,7 +55,7 @@ Details: [SPEC §3](docs/SPEC.md#3-llm-facing-conventions).
 |---|---|
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Workers AI credentials for `gate` and `judge`; without them gates apply their fallback rule |
 | `HWO_MODEL` | Default Clef model; `--model` overrides it (values in `--help`) |
-| `HWO_LOG_DIR` | Decision log directory ([SPEC §4](docs/SPEC.md#4-storage-zero-config-no-locks)) |
+| `HWO_LOG_DIR` | Decision log directory ([SPEC §4](docs/SPEC.md#4-storage-zero-config)) |
 
 ## Contributing
 
