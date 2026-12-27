@@ -3,10 +3,11 @@
 
 //! `hwo session` against a temp repo with a local bare origin and a stub `gh`.
 
-use std::fs;
+use std::fs::{self, FileTimes};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -22,10 +23,32 @@ case "$1 $2 $3" in
 esac
 "#;
 
+/// Fake git wrapping the real one (resolved before PATH modification). Every
+/// command execs the real git except the scripted `worktree add`: when no
+/// worktree lock exists it emulates a sibling prune landing in the add window —
+/// it creates a dangling-gitdir admin dir, runs the real prune (which deletes
+/// it), then dies with git's `locked` fatal from the stolen window.
+const RACE_GIT_SHIM: &str = r##"#!/bin/sh
+REAL="__REAL_GIT__"
+COMMON="$($REAL rev-parse --git-common-dir 2>/dev/null)"
+LOCK="$COMMON/hwo-lock"
+if [ "$1 $2" = "worktree add" ] && [ ! -d "$LOCK" ]; then
+  admin="$COMMON/worktrees/$(basename "$3")"
+  mkdir -p "$admin"
+  printf 'gitdir: %s\n' "$3" > "$admin/gitdir"
+  $REAL worktree prune
+  echo "fatal: could not open '$admin/locked' for writing: No such file or directory" >&2
+  exit 1
+fi
+exec "$REAL" "$@"
+"##;
+
 struct Fixture {
     _tmp: TempDir,
     repo: PathBuf,
     bin: PathBuf,
+    /// Dir with a fake `git` shim, prepended to PATH once installed.
+    shim: Option<PathBuf>,
 }
 
 impl Fixture {
@@ -42,6 +65,7 @@ impl Fixture {
             _tmp: tmp,
             repo,
             bin,
+            shim: None,
         };
         fixture.git(&root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
         fixture.git(&fixture.repo, &["init", "-q", "-b", "main"]);
@@ -56,7 +80,15 @@ impl Fixture {
     }
 
     fn cmd(&self, program: &str, dir: &Path) -> Command {
-        let path = format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap());
+        let prefix = self
+            .shim
+            .as_ref()
+            .map_or(String::new(), |d| format!("{}:", d.display()));
+        let path = format!(
+            "{prefix}{}:{}",
+            self.bin.display(),
+            std::env::var("PATH").unwrap()
+        );
         let mut cmd = Command::new(program);
         cmd.current_dir(dir)
             .env("PATH", path)
@@ -102,6 +134,35 @@ impl Fixture {
 
     fn hwo_dir(&self) -> PathBuf {
         self.repo.join(".git/hwo")
+    }
+
+    /// Installs the fake git shim that emulates a sibling prune stealing an
+    /// in-flight `worktree add`; the real git path is resolved before the shim
+    /// dir is prepended to PATH.
+    fn with_prune_race_shim(&mut self) -> &mut Self {
+        let real = String::from_utf8(
+            Command::new("sh")
+                .arg("-c")
+                .arg("command -v git")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        let dir = self._tmp.path().join("shim");
+        fs::create_dir_all(&dir).unwrap();
+        let git = dir.join("git");
+        fs::write(&git, RACE_GIT_SHIM.replace("__REAL_GIT__", &real)).unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        self.shim = Some(dir);
+        self
+    }
+
+    /// The lock dir serializing prune against add.
+    fn lock_dir(&self) -> PathBuf {
+        self.repo.join(".git/hwo-lock")
     }
 }
 
@@ -741,4 +802,103 @@ fn new_in_a_submodule_roots_worktrees_in_the_submodule() {
             .unwrap()
             .starts_with(&sup.join(".git/modules/sub").display().to_string())
     );
+}
+
+#[test]
+fn session_new_survives_sibling_prune_during_add() {
+    // Arrange: the shim's scripted `worktree add` emulates the steal window —
+    // a dangling-gitdir admin dir plus a real prune — and dies with the locked
+    // fatal unless hwo holds the worktree lock around its add.
+    let mut fx = Fixture::new();
+    fx.with_prune_race_shim();
+
+    // Act
+    let report = stdout_json(&fx.hwo(&["new"]));
+
+    // Assert: the session is usable.
+    let id = id(&report);
+    let worktree = fx.repo.join(format!(".worktrees/{id}"));
+    assert!(worktree.join(".git").exists(), "{report:?}");
+    let branches = fx.git(
+        &fx.repo,
+        &["branch", "--list", &format!("feat/session-{id}")],
+    );
+    assert!(
+        branches.contains(&format!("feat/session-{id}")),
+        "{branches}"
+    );
+    assert!(!fx.lock_dir().exists(), "lock released after new");
+}
+
+#[test]
+fn stale_worktree_lock_is_taken_over_immediately() {
+    // Arrange: a crashed session's lock, stamped well past the staleness threshold.
+    let fx = Fixture::new();
+    let lock = fx.lock_dir();
+    fs::create_dir_all(&lock).unwrap();
+    fs::write(lock.join("stamp"), "crashed").unwrap();
+    let stamp = fs::OpenOptions::new()
+        .write(true)
+        .open(lock.join("stamp"))
+        .unwrap();
+    stamp
+        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
+        .unwrap();
+    drop(stamp);
+
+    // Act
+    let report = stdout_json(&fx.hwo(&["new"]));
+
+    // Assert: takeover succeeded and the lock is released again.
+    assert!(fx.repo.join(format!(".worktrees/{}", id(&report))).exists());
+    assert!(!lock.exists(), "lock released after new");
+}
+
+#[test]
+fn fresh_worktree_lock_times_out_with_exit_three() {
+    // Arrange: a live lock held by another session. The bounded wait costs the
+    // full LOCK_WAIT (about 10s) before the exit-3 failure.
+    let fx = Fixture::new();
+    let lock = fx.lock_dir();
+    fs::create_dir_all(&lock).unwrap();
+    fs::write(lock.join("stamp"), "held").unwrap();
+
+    // Act
+    let out = fx.hwo(&["new"]);
+
+    // Assert: bounded failure naming the lock, and the live lock is not stolen.
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("hwo-lock"),
+        "hint must name the lock: {stderr}"
+    );
+    assert!(lock.exists(), "a live lock must not be stolen");
+    let _ = fs::remove_dir_all(&lock);
+}
+
+#[test]
+fn worktree_lock_released_after_new_completes() {
+    // Arrange
+    let fx = Fixture::new();
+    let lock = fx.lock_dir();
+
+    // Act: a successful new.
+    let report = stdout_json(&fx.hwo(&["new"]));
+    let _ = id(&report);
+
+    // Assert: the Drop guard released the lock.
+    assert!(!lock.exists(), "lock released after a successful new");
+
+    // Act: a failing new (post-checkout hook kills the add under the lock).
+    let hook = fx.repo.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = fx.hwo(&["new"]);
+
+    // Assert: still released, so the next new acquires immediately.
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(!lock.exists(), "lock released after a failing new");
+    fs::remove_file(&hook).unwrap();
+    stdout_json(&fx.hwo(&["new"]));
 }
