@@ -175,7 +175,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         proposal: json!(proposed),
         answers,
         error,
-        disagreement: tier != proposed,
+        disagreement: Some(tier != proposed),
         extra: json!({ "tier": tier, "noul": min_noul }),
     }
     .emit(ctx, row)

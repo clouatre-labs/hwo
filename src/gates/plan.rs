@@ -203,7 +203,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         proposal: json!(proposal),
         answers,
         error,
-        disagreement: disagreement(proposal, answer.as_ref()),
+        disagreement: Some(disagreement(proposal, answer.as_ref())),
         extra: json!({
             "offending_facts": offending,
             "undeclared_facts_warning": !hits.is_empty(),

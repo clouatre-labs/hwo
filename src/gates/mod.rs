@@ -185,7 +185,8 @@ fn issue_field(issues: &[u64]) -> Value {
     }
 }
 
-/// A gate's outcome, printed as `{gate, decision, proposal, answers, fallback, disagreement}`.
+/// A gate's outcome, printed as `{gate, decision, proposal, answers, fallback}` plus
+/// `disagreement` where the gate surfaces one (premise omits the key).
 struct Report {
     gate: &'static str,
     /// A stop, rework, defect or FAIL: exit 1.
@@ -196,7 +197,7 @@ struct Report {
     answers: Value,
     /// Fallback reason; `Some` sets `fallback: true`.
     error: Option<String>,
-    disagreement: bool,
+    disagreement: Option<bool>,
     /// Gate-specific output fields, merged into the report.
     extra: Value,
 }
@@ -210,8 +211,10 @@ impl Report {
             "proposal": self.proposal,
             "answers": self.answers,
             "fallback": self.error.is_some(),
-            "disagreement": self.disagreement,
         });
+        if let Some(disagreement) = self.disagreement {
+            out["disagreement"] = json!(disagreement);
+        }
         if let (Some(out), Value::Object(extra)) = (out.as_object_mut(), self.extra) {
             out.extend(extra);
         }
