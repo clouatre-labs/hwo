@@ -15,14 +15,11 @@ use super::{Ctx, Report, issue_field};
 use crate::{Code, Outcome, handoff::Stage};
 
 /// Version of the question wording below; bump on any text change.
-pub const WORDING_VERSION: u32 = 2;
+pub const WORDING_VERSION: u32 = 3;
 /// `x-gate-rules.stop_threshold`.
 const STOP_THRESHOLD: f64 = 0.3;
 /// `x-gate-rules.question`, verbatim.
 const QUESTION: &str = "Is the issue's premise consistent with this evidence?";
-const DIRECTION: &str = "Which direction does the evidence support?";
-const PROCEED: &str = "premise sound";
-const DEVIATE: &str = "a materially better mechanism or outcome exists";
 /// `issue_risk` when GUARD did not run.
 const NONE_FOUND: &str = "none found";
 
@@ -36,26 +33,19 @@ pub enum Verdict {
     Blocked,
 }
 
-/// The judge's answers: `premise_consistent` noul and `direction` choice.
+/// The judge's answer: the `premise_consistent` noul.
 #[derive(Debug, PartialEq)]
 pub struct Answer {
     consistent: f64,
-    direction: String,
 }
 
 impl Answer {
-    /// Both arms present and in range, else `None` (fallback).
+    /// Noul present and in range, else `None` (fallback); residual keys ignored.
     fn parse(answers: &Value) -> Option<Answer> {
         let consistent = answers["premise_consistent"]["noul"]
             .as_f64()
             .filter(|n| (0.0..=1.0).contains(n))?;
-        let direction = answers["direction"]["choice"].as_str()?;
-        ["proceed", "proceed_with_deviation"]
-            .contains(&direction)
-            .then(|| Answer {
-                consistent,
-                direction: direction.to_string(),
-            })
+        Some(Answer { consistent })
     }
 }
 
@@ -92,11 +82,6 @@ pub fn questions(scout: &Value, guard: Option<&Value>, issue_ask: &str) -> Value
         },
         "questions": {
             "premise_consistent": { "type": "noul", "instructions": QUESTION },
-            "direction": {
-                "type": "choice",
-                "instructions": DIRECTION,
-                "criteria": { "proceed": PROCEED, "proceed_with_deviation": DEVIATE },
-            }
         }
     })
 }
@@ -143,7 +128,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
             let (answer, answers, error) = ctx.judged(
                 &questions(&scout, guard.as_ref(), &text),
                 Answer::parse,
-                "a valid `premise_consistent` noul and `direction` choice",
+                "a valid `premise_consistent` noul",
             );
             let (verdict, decision) = match &answer {
                 Some(answer) => decide(proposed, answer.consistent),
@@ -154,7 +139,6 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let row = json!({
         "issue": issue_field(&issues),
         "verdict": verdict,
-        "direction": answer.as_ref().map(|a| a.direction.clone()),
         "consistent": answer.as_ref().map(|a| a.consistent),
         "gate_decision": decision,
         "wording_version": WORDING_VERSION,
@@ -246,22 +230,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_requires_both_arms() {
+    fn parse_reads_only_the_noul() {
         // Arrange
-        let good = json!({"premise_consistent": {"noul": 0.2},
+        let good = json!({"premise_consistent": {"noul": 0.2}});
+        let residual = json!({"premise_consistent": {"noul": 0.2},
             "direction": {"choice": "proceed_with_deviation", "confidence": 0.7}});
         let no_noul = json!({"direction": {"choice": "proceed"}});
-        let bad_choice =
-            json!({"premise_consistent": {"noul": 0.2}, "direction": {"choice": "stop"}});
+        let out_of_range = json!({"premise_consistent": {"noul": 1.5}});
 
         // Act
         let parsed = Answer::parse(&good).unwrap();
 
         // Assert
-        assert_eq!(parsed.consistent, 0.2);
-        assert_eq!(parsed.direction, "proceed_with_deviation");
+        assert_eq!(parsed, Answer { consistent: 0.2 });
+        assert_eq!(Answer::parse(&residual), Some(parsed));
         assert_eq!(Answer::parse(&no_noul), None);
-        assert_eq!(Answer::parse(&bad_choice), None);
+        assert_eq!(Answer::parse(&out_of_range), None);
     }
 
     #[test]
@@ -283,6 +267,7 @@ mod tests {
         assert_eq!(without["state"]["issue_risk"], "none found");
         let q = &with_guard["questions"];
         assert_eq!(q["premise_consistent"]["instructions"], QUESTION);
-        assert_eq!(q["direction"]["criteria"].as_object().unwrap().len(), 2);
+        assert_eq!(q.as_object().unwrap().len(), 1);
+        assert!(q.get("direction").is_none());
     }
 }
