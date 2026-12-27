@@ -345,6 +345,43 @@ fn a_diverges_scout_skips_the_call_and_proceeds() {
 }
 
 #[test]
+fn premise_unknown_verdict_string_exits_two_naming_the_field() {
+    // Arrange
+    let (repo, logs) = repo();
+    let dir = repo.path().join(".git/hwo").join(ID);
+    fs::write(
+        dir.join("01a-research-scout.json"),
+        json!({
+            "recommendation": "r", "conventions": [], "file_structure_summary": "f",
+            "premise": {
+                "need": {"verdict": "proceed", "outcome": "o", "evidence": ["a.rs:1"], "consumer": "c"},
+                "now": {"verdict": "ready", "preconditions": []},
+            },
+            "existing_coverage": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut cmd = Command::cargo_bin("hwo").unwrap();
+    cmd.current_dir(repo.path())
+        .args(["gate", "premise", "--session", ID])
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env_remove("HWO_MODEL")
+        .env("HWO_LOG_DIR", logs.path());
+
+    // Act
+    let output = cmd.output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(err["error"], "invalid");
+    let hint = err["hint"].as_str().unwrap();
+    assert!(hint.contains("premise.need.verdict"), "{hint}");
+}
+
+#[test]
 fn premise_without_scout_exits_two_with_respawn_hint() {
     // Arrange
     let (repo, logs) = repo();

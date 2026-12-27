@@ -139,6 +139,41 @@ mod types {
         relay_ready: bool,
     }
 
+    /// Accepts only a plain string verdict: serde's externally tagged unit
+    /// variants otherwise admit null payloads like `{"falsified": null}`.
+    fn need_verdict<'de, D>(d: D) -> Result<NeedVerdict, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "sound" => Ok(NeedVerdict::Sound),
+            "diverges" => Ok(NeedVerdict::Diverges),
+            "falsified" => Ok(NeedVerdict::Falsified),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["sound", "diverges", "falsified"],
+            )),
+        }
+    }
+
+    /// Accepts only a plain string verdict: serde's externally tagged unit
+    /// variants otherwise admit null payloads like `{"blocked": null}`.
+    fn now_verdict<'de, D>(d: D) -> Result<NowVerdict, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "ready" => Ok(NowVerdict::Ready),
+            "blocked" => Ok(NowVerdict::Blocked),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["ready", "blocked"],
+            )),
+        }
+    }
+
     #[derive(JsonSchema, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum NeedVerdict {
@@ -157,6 +192,7 @@ mod types {
     #[derive(JsonSchema, Deserialize)]
     pub struct Need {
         /// Verdict on the need.
+        #[serde(deserialize_with = "need_verdict")]
         verdict: NeedVerdict,
         /// One-sentence outcome, distinct from the issue's mechanism.
         outcome: String,
@@ -169,6 +205,7 @@ mod types {
     #[derive(JsonSchema, Deserialize)]
     pub struct Now {
         /// Verdict on readiness.
+        #[serde(deserialize_with = "now_verdict")]
         verdict: NowVerdict,
         /// Repo facts the issue assumes, each marked verified or unverified.
         preconditions: Vec<String>,

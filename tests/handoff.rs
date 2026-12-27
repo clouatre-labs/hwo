@@ -328,6 +328,43 @@ fn check_missing_file_hints_to_respawn_author() {
 }
 
 #[test]
+fn check_rejects_null_verdict_payloads_naming_the_field() {
+    // Arrange
+    let scout = r#"{"recommendation":"a","conventions":[],"file_structure_summary":"s","premise":{"need":{"verdict":"sound","outcome":"o","evidence":["a"],"consumer":"c"},"now":{"verdict":"ready","preconditions":[]}},"existing_coverage":[]}"#;
+    let cases = [
+        (
+            scout.replace("\"verdict\":\"sound\"", "\"verdict\":{\"falsified\":null}"),
+            "premise.need.verdict",
+        ),
+        (
+            scout.replace("\"verdict\":\"ready\"", "\"verdict\":{\"blocked\":null}"),
+            "premise.now.verdict",
+        ),
+    ];
+    for (body, field) in cases {
+        let (repo, logs, dir) = repo();
+        fs::write(dir.join("01a-research-scout.json"), body).unwrap();
+
+        // Act
+        let output = hwo(
+            &repo,
+            &logs,
+            &["handoff", "check", "scout", "--session", ID],
+        )
+        .output()
+        .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(2), "{field}");
+        let hint = stderr_json(&output)["hint"].as_str().unwrap().to_string();
+        assert!(hint.contains(&format!("{field}: ")), "{field}: {hint}");
+        let rows = log_rows(&logs);
+        assert_eq!(rows.len(), 1, "{field}");
+        assert_eq!(rows[0]["ok"], false, "{field}");
+    }
+}
+
+#[test]
 fn check_unknown_session_exits_two() {
     // Arrange
     let (repo, logs, _dir) = repo();
