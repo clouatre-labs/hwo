@@ -144,14 +144,21 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let issues = ctx.issues(&args.issues);
     let subjects = subjects(ctx.issue_texts(&issues)?);
     let (proposed, files, lines) = (args.proposed, args.files, args.lines);
-    let (min_noul, answers, error) = ctx.judged(
-        &questions(&subjects, proposed, files, lines),
-        |answers| parse(answers, &subjects),
-        "a valid `tier_<N>` noul in [0, 1] per issue",
-    );
-    let (tier, decision) = match min_noul {
-        Some(noul) => decide(proposed, files, lines, noul),
-        None => fallback(proposed, files, lines),
+    // The ceiling forces `full` whatever the noul answers: skip the call.
+    let (tier, decision, min_noul, answers, error) = if ceiling_full(files, lines) {
+        let (tier, decision) = outcome_for(proposed, Tier::Full);
+        (tier, decision, None, Value::Null, None)
+    } else {
+        let (min_noul, answers, error) = ctx.judged(
+            &questions(&subjects, proposed, files, lines),
+            |answers| parse(answers, &subjects),
+            "a valid `tier_<N>` noul in [0, 1] per issue",
+        );
+        let (tier, decision) = match min_noul {
+            Some(noul) => decide(proposed, files, lines, noul),
+            None => fallback(proposed, files, lines),
+        };
+        (tier, decision, min_noul, answers, error)
     };
     let row = json!({
         "issue": issue_field(&issues),

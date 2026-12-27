@@ -138,21 +138,29 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let issues = ctx.issues(&[]);
     let text = ctx.issue_text(&issues)?;
     let proposed = propose(&scout);
-    let (answer, answers, error) = ctx.judged(
-        &questions(&scout, guard.as_ref(), &text),
-        Answer::parse,
-        "a valid `premise_consistent` noul and `direction` choice",
-    );
-    let (verdict, decision, disagreement) = match &answer {
-        Some(answer) => decide(
-            proposed,
-            answer.consistent,
-            answer.direction == "proceed_with_deviation",
-        ),
-        None => {
-            let (verdict, decision) = fallback(proposed);
-            (verdict, decision, false)
-        }
+    // A `diverges` scout proceeds whatever the noul answers: skip the call.
+    let (verdict, decision, disagreement, answer, answers, error) = if proposed == Verdict::Diverges
+    {
+        let (verdict, decision) = fallback(proposed);
+        (verdict, decision, false, None, Value::Null, None)
+    } else {
+        let (answer, answers, error) = ctx.judged(
+            &questions(&scout, guard.as_ref(), &text),
+            Answer::parse,
+            "a valid `premise_consistent` noul and `direction` choice",
+        );
+        let (verdict, decision, disagreement) = match &answer {
+            Some(answer) => decide(
+                proposed,
+                answer.consistent,
+                answer.direction == "proceed_with_deviation",
+            ),
+            None => {
+                let (verdict, decision) = fallback(proposed);
+                (verdict, decision, false)
+            }
+        };
+        (verdict, decision, disagreement, answer, answers, error)
     };
     let row = json!({
         "issue": issue_field(&issues),
