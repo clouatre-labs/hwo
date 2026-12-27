@@ -91,6 +91,31 @@ fn fallback_on_an_incomplete_plan_reworks_and_logs_one_coder_row() {
 }
 
 #[test]
+fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
+    // Arrange: the fact is verbatim in the issue body, so the proposal is `complete`
+    let fact = json!({"kind": "model", "value": "zai-coding", "source": "issue"});
+    let (repo, logs) = repo(json!([fact]));
+
+    // Act
+    let (code, report, rows) = gate(&repo, &logs);
+
+    // Assert: proceed mechanically, no call and no fallback, one log row
+    assert_eq!(code, Some(0));
+    assert_eq!(report["proposal"], "complete");
+    assert_eq!(report["decision"], "proceed");
+    assert_eq!(report["answers"], Value::Null);
+    assert_eq!(report["fallback"], false);
+    assert_eq!(report["disagreement"], false);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "plan_completeness");
+    assert_eq!(rows[0]["proposal"], "complete");
+    assert_eq!(rows[0]["gate_decision"], "proceed");
+    assert_eq!(rows[0]["judge_answer"], Value::Null);
+    assert_eq!(rows[0]["fallback"], false);
+    assert!(rows[0]["wording_version"].is_u64());
+}
+
+#[test]
 fn undeclared_facts_warn_without_changing_the_decision() {
     // Arrange
     let (repo, logs) = repo(json!([]));

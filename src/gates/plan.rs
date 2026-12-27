@@ -174,11 +174,16 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let facts = (plan["external_facts"].as_array().cloned()).unwrap_or_default();
     let (proposal, offending) = propose(&facts, &text);
     let hits = trigger_hits(&plan, &facts);
-    let (answer, answers, error) = ctx.judged(
-        &questions(&text, &facts, proposal),
-        Answer::parse,
-        "a valid `completeness` choice",
-    );
+    // A mechanical `complete` proceeds whatever the judge answers: skip the call.
+    let (answer, answers, error) = if proposal == "complete" {
+        (None, Value::Null, None)
+    } else {
+        ctx.judged(
+            &questions(&text, &facts, proposal),
+            Answer::parse,
+            "a valid `completeness` choice",
+        )
+    };
     let decision = decide(proposal, answer.as_ref());
     let row = json!({
         "issue": issue_field(&issues),

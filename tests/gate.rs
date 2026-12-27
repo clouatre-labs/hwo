@@ -125,13 +125,13 @@ fn gate_without_session_from_a_git_dir_cwd_names_the_cause() {
 
 #[test]
 fn missing_credentials_fall_back_and_log_one_coder_row() {
-    // Arrange
+    // Arrange: under the ceiling, so the gate still calls and falls back
     let (repo, logs) = repo();
     let args = [
         "--proposed",
         "full",
         "--files",
-        "3",
+        "1",
         "--lines",
         "40",
         "--issue",
@@ -170,6 +170,51 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     assert_eq!(rows[0]["model"], "clef-2");
     let error = rows[0]["error"].as_str().unwrap();
     assert!(error.contains("CLOUDFLARE_API_TOKEN"), "{error}");
+}
+
+/// `hwo gate tier` where the mechanical ceiling forces `full`.
+fn tier_ceiling(repo: &TempDir, logs: &TempDir) -> Command {
+    tier(
+        repo,
+        logs,
+        &[
+            "--proposed",
+            "simple",
+            "--files",
+            "2",
+            "--lines",
+            "10",
+            "--issue",
+            "7",
+        ],
+    )
+}
+
+#[test]
+fn a_mechanical_ceiling_skips_the_call_and_escalates() {
+    // Arrange
+    let (repo, logs) = repo();
+
+    // Act
+    let output = tier_ceiling(&repo, &logs).output().unwrap();
+
+    // Assert: the decision is mechanical, no call and no fallback, one log row
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["gate"], "tier");
+    assert_eq!(report["decision"], "escalate");
+    assert_eq!(report["tier"], "full");
+    assert_eq!(report["answers"], Value::Null);
+    assert_eq!(report["fallback"], false);
+    assert_eq!(report["disagreement"], true);
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "tier");
+    assert_eq!(rows[0]["tier"], "full");
+    assert_eq!(rows[0]["gate_decision"], "escalate");
+    assert_eq!(rows[0]["noul"], Value::Null);
+    assert_eq!(rows[0]["fallback"], false);
+    assert!(rows[0]["wording_version"].is_u64());
 }
 
 #[test]
@@ -269,6 +314,34 @@ fn premise_fallback_proceeds_on_a_sound_scout() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["decision"], "proceed");
     assert_eq!(report["fallback"], true);
+}
+
+#[test]
+fn a_diverges_scout_skips_the_call_and_proceeds() {
+    // Arrange
+    let (repo, logs) = repo();
+
+    // Act
+    let output = premise(&repo, &logs, "diverges", "ready").output().unwrap();
+
+    // Assert: the verdict stands, no call and no fallback, one log row
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["gate"], "premise");
+    assert_eq!(report["decision"], "proceed");
+    assert_eq!(report["verdict"], "diverges");
+    assert_eq!(report["answers"], Value::Null);
+    assert_eq!(report["fallback"], false);
+    assert_eq!(report["disagreement"], false);
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "premise");
+    assert_eq!(rows[0]["verdict"], "diverges");
+    assert_eq!(rows[0]["gate_decision"], "proceed");
+    assert_eq!(rows[0]["direction"], Value::Null);
+    assert_eq!(rows[0]["consistent"], Value::Null);
+    assert_eq!(rows[0]["fallback"], false);
+    assert!(rows[0]["wording_version"].is_u64());
 }
 
 #[test]
