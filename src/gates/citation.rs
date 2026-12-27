@@ -68,10 +68,10 @@ fn noul(answers: &Value, key: &str) -> Option<f64> {
     answers[key]["noul"].as_f64()
 }
 
-/// Numbered lines `start-2..=end+2` of a relative anchor inside the canonical `root`,
-/// `None` when the file cannot be read; `Err` when the anchor does not parse
-/// or resolves outside `root` (`..`, absolute or through a symlink).
-fn excerpt(root: &Path, anchor: &str) -> Result<Option<String>, &'static str> {
+/// Numbered lines `start-2..=end+2` of a relative anchor inside the canonical `root`;
+/// `Err` when the anchor does not parse, resolves outside `root` (`..`, absolute or
+/// through a symlink), the file is missing or non-text, or `start` is past EOF.
+fn excerpt(root: &Path, anchor: &str) -> Result<String, &'static str> {
     const FORMAT: &str = "not path:line or path:start-end";
     const OUTSIDE: &str = "outside the worktree";
     let (path, range) = anchor.rsplit_once(':').ok_or(FORMAT)?;
@@ -87,13 +87,13 @@ fn excerpt(root: &Path, anchor: &str) -> Result<Option<String>, &'static str> {
         return Err(OUTSIDE);
     }
     let Ok(real) = root.join(path).canonicalize() else {
-        return Ok(None);
+        return Err("missing file");
     };
     if !real.starts_with(root) {
         return Err(OUTSIDE);
     }
     let Ok(text) = fs::read_to_string(real) else {
-        return Ok(None);
+        return Err("unreadable file");
     };
     let first = start.saturating_sub(CONTEXT).max(1);
     let last = end
@@ -104,7 +104,10 @@ fn excerpt(root: &Path, anchor: &str) -> Result<Option<String>, &'static str> {
         .filter(|(n, _)| (first..=last).contains(n))
         .map(|(n, line)| format!("{n}: {line}"))
         .collect();
-    Ok(Some(lines.join("\n")))
+    if lines.is_empty() {
+        return Err("start line past end of file");
+    }
+    Ok(lines.join("\n"))
 }
 
 /// An anchor sent to the judge: its claim index, the claim and its excerpt.
@@ -215,7 +218,7 @@ fn excerpts<'a>(ctx: &Ctx, claims: &'a [Claim]) -> (Vec<Sent<'a>>, Vec<Value>) {
     let mut rejected = Vec::new();
     for (i, c) in claims.iter().enumerate() {
         match excerpt(&root, &c.anchor) {
-            Ok(content) => sent.push((i, c, content)),
+            Ok(content) => sent.push((i, c, Some(content))),
             Err(reason) => rejected.push(json!({ "anchor": c.anchor, "reason": reason })),
         }
     }
@@ -404,16 +407,21 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
 
         // Act / Assert
-        assert_eq!(
-            excerpt(&root, "f.rs:1").unwrap().unwrap(),
-            "1: l1\n2: l2\n3: l3"
-        );
-        assert_eq!(
-            excerpt(&root, "f.rs:5-6").unwrap().unwrap().lines().count(),
-            6
-        );
+        assert_eq!(excerpt(&root, "f.rs:1").unwrap(), "1: l1\n2: l2\n3: l3");
+        assert_eq!(excerpt(&root, "f.rs:5-6").unwrap().lines().count(), 6);
         assert_eq!(excerpt(&root, "./f.rs:1"), excerpt(&root, "f.rs:1"));
-        assert_eq!(excerpt(&root, "gone.rs:1"), Ok(None));
+        assert_eq!(excerpt(&root, "gone.rs:1"), Err("missing file"));
+    }
+
+    #[test]
+    fn excerpt_rejects_a_non_utf8_file() {
+        // Arrange
+        let dir = tempfile::TempDir::new().unwrap();
+        fs::write(dir.path().join("bin.rs"), [0xff, 0xfe, 0x00]).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        // Act / Assert
+        assert_eq!(excerpt(&root, "bin.rs:1"), Err("unreadable file"));
     }
 
     #[test]
@@ -429,8 +437,8 @@ mod tests {
         let range = excerpt(&root, &format!("f.rs:{}-{max}", max - 1));
 
         // Assert
-        assert_eq!(single, Ok(Some(String::new())));
-        assert_eq!(range, Ok(Some(String::new())));
+        assert_eq!(single, Err("start line past end of file"));
+        assert_eq!(range, Err("start line past end of file"));
     }
 
     #[test]
