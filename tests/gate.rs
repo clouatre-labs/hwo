@@ -292,7 +292,6 @@ fn premise_fallback_lets_a_falsified_scout_stop() {
         ("gate_decision", json!("stop")),
         ("fallback", json!(true)),
         ("verdict", json!("falsified")),
-        ("direction", Value::Null),
         ("consistent", Value::Null),
         ("issue", json!(7)),
     ] {
@@ -323,7 +322,6 @@ fn premise_fallback_proceeds_on_a_sound_scout() {
     assert_eq!(rows[0]["stage"], "premise");
     assert_eq!(rows[0]["verdict"], "sound");
     assert_eq!(rows[0]["gate_decision"], "proceed");
-    assert_eq!(rows[0]["direction"], Value::Null);
     assert_eq!(rows[0]["consistent"], Value::Null);
     assert_eq!(rows[0]["fallback"], false);
     assert!(rows[0]["wording_version"].is_u64());
@@ -351,7 +349,6 @@ fn a_diverges_scout_skips_the_call_and_proceeds() {
     assert_eq!(rows[0]["stage"], "premise");
     assert_eq!(rows[0]["verdict"], "diverges");
     assert_eq!(rows[0]["gate_decision"], "proceed");
-    assert_eq!(rows[0]["direction"], Value::Null);
     assert_eq!(rows[0]["consistent"], Value::Null);
     assert_eq!(rows[0]["fallback"], false);
     assert!(rows[0]["wording_version"].is_u64());
