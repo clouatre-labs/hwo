@@ -116,7 +116,7 @@ fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
 }
 
 #[test]
-fn undeclared_facts_warn_without_changing_the_decision() {
+fn a_plan_without_external_facts_proceeds() {
     // Arrange
     let (repo, logs) = repo(json!([]));
 
@@ -126,8 +126,7 @@ fn undeclared_facts_warn_without_changing_the_decision() {
     // Assert
     assert_eq!(code, Some(0));
     assert_eq!(report["decision"], "proceed");
-    assert_eq!(report["undeclared_facts_warning"], true);
-    assert_eq!(rows[0]["trigger_hits"], json!(["api key"]));
+    assert_eq!(rows[0]["field_list"], json!([]));
 }
 
 #[test]

@@ -3,8 +3,7 @@
 
 //! `hwo gate plan` (SPEC §5).
 //!
-//! Fact rule, question wording, stop rules, fallback and trigger patterns are
-//! ported from the coder skill: `references/gates.md` (Plan-completeness gate)
+//! Fact rule, question wording, stop rules and fallback are ported from the coder skill: `references/gates.md` (Plan-completeness gate)
 //! and `premise-gate.schema.json` `x-gate-rules.plan_completeness`.
 
 use serde_json::{Value, json};
@@ -22,16 +21,6 @@ const QUESTION: &str = "Is every externally-observable fact in this plan either 
 const CHOICE: &str = "Which way does the evidence go?";
 const COMPLETE: &str = "every fact passes the fact_rule";
 const INCOMPLETE: &str = "at least one fact fails";
-/// `x-gate-rules.plan_completeness.trigger_patterns`, verbatim.
-const TRIGGER_PATTERNS: [&str; 6] = [
-    "model id",
-    "model name",
-    "pinned model",
-    "api key",
-    "env var",
-    "base url",
-];
-
 #[derive(clap::Args)]
 pub struct Args {
     /// Issue whose snapshot issue-<N>.json holds the facts' text (repeatable); default: every snapshot
@@ -128,33 +117,6 @@ pub fn disagreement(proposal: &str, answer: Option<&Answer>) -> bool {
     }
 }
 
-/// `pattern` occurs in `text` (ASCII case-insensitive) between word boundaries.
-fn contains_word(text: &str, pattern: &str) -> bool {
-    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let text = text.to_ascii_lowercase();
-    text.match_indices(pattern).any(|(i, m)| {
-        !is_word(text[..i].chars().next_back()) && !is_word(text[i + m.len()..].chars().next())
-    })
-}
-
-/// Undeclared-facts advisory: with no `external_facts`, the trigger patterns
-/// found in `overview`, `steps[]` and `recommended_approach`; never a stop.
-pub fn trigger_hits(plan: &Value, facts: &[Value]) -> Vec<&'static str> {
-    if !facts.is_empty() {
-        return Vec::new();
-    }
-    let steps = plan["steps"].as_array().into_iter().flatten();
-    let texts: Vec<&str> = [&plan["overview"], &plan["recommended_approach"]]
-        .into_iter()
-        .chain(steps)
-        .filter_map(Value::as_str)
-        .collect();
-    TRIGGER_PATTERNS
-        .into_iter()
-        .filter(|p| texts.iter().any(|t| contains_word(t, p)))
-        .collect()
-}
-
 /// `external_facts` as `kind:value` pairs.
 fn field_list(facts: &[Value]) -> Vec<String> {
     facts
@@ -173,7 +135,6 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let text = ctx.issue_text(&issues)?;
     let facts = (plan["external_facts"].as_array().cloned()).unwrap_or_default();
     let (proposal, offending) = propose(&facts, &text);
-    let hits = trigger_hits(&plan, &facts);
     // A mechanical `complete` proceeds whatever the judge answers: skip the call.
     let (answer, answers, error) = if proposal == "complete" {
         (None, Value::Null, None)
@@ -192,8 +153,6 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         "judge_answer": answer.as_ref().map(|a| a.choice),
         "noul": answer.as_ref().and_then(|a| a.noul),
         "gate_decision": decision,
-        "undeclared_facts_warning": !hits.is_empty(),
-        "trigger_hits": hits,
         "wording_version": WORDING_VERSION,
     });
     Report {
@@ -206,8 +165,6 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         disagreement: Some(disagreement(proposal, answer.as_ref())),
         extra: json!({
             "offending_facts": offending,
-            "undeclared_facts_warning": !hits.is_empty(),
-            "trigger_hits": hits,
         }),
     }
     .emit(ctx, row)
@@ -327,21 +284,6 @@ mod tests {
         let choice = &body["questions"]["completeness"];
         assert_eq!(choice["type"], "choice");
         assert_eq!(choice["criteria"]["incomplete"], INCOMPLETE);
-    }
-
-    #[test]
-    fn triggers_match_case_insensitive_whole_words_without_facts() {
-        // Arrange
-        let plan = json!({
-            "overview": "Read the API Key from config.",
-            "steps": ["Pin the model name", "rename the data model identity"],
-            "recommended_approach": "set env variables; base urls stay",
-        });
-        let fact = [json!({"kind": "model", "value": "x", "source": "grounded"})];
-
-        // Act / Assert
-        assert_eq!(trigger_hits(&plan, &[]), ["model name", "api key"]);
-        assert!(trigger_hits(&plan, &fact).is_empty());
     }
 
     #[test]
