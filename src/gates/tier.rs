@@ -164,6 +164,8 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         "issue": issue_field(&issues),
         "tier": tier,
         "proposed_tier": proposed,
+        "files": files,
+        "lines": lines,
         "noul": min_noul,
         "gate_decision": decision,
         "wording_version": WORDING_VERSION,
