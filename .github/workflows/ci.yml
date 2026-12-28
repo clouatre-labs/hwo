@@ -17,7 +17,7 @@ jobs:
     name: Lint Commits
     permissions:
       contents: read
-    uses: clouatre-labs/.github/.github/workflows/lint-commits.yml@0ca929cb1b815c0ecd87746a888f146803f36a80 # main
+    uses: clouatre-labs/.github/.github/workflows/lint-commits.yml@1a25e6aa771dee342aa28c9f814b6785ba296e10 # main
     with:
       base-sha: ${{ github.event.pull_request.base.sha }}
       head-sha: ${{ github.event.pull_request.head.sha }}
@@ -29,7 +29,7 @@ jobs:
     name: Security Result
     permissions:
       contents: read
-    uses: clouatre-labs/.github/.github/workflows/security-lint.yml@0ca929cb1b815c0ecd87746a888f146803f36a80 # main
+    uses: clouatre-labs/.github/.github/workflows/security-lint.yml@1a25e6aa771dee342aa28c9f814b6785ba296e10 # main
     with:
       label: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
       cargo-deny: true
@@ -110,7 +110,7 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy, llvm-tools-preview
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-llvm-cov
       - name: Cache Cargo
