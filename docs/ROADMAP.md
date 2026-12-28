@@ -1,6 +1,6 @@
 # Roadmap
 
-Released: v0.1.2 through v0.3.5 (2026-12-20 to 2026-12-24) introduced session worktrees, JSON handoffs with schema validation, the gate set (tier, premise, plan, visual, citation), `judge`, the shared Clef client with a fallback rule, and the decision log with metrics snapshots ([docs/metrics](metrics/README.md)).
+Released: v0.1.2 through v0.3.5 (2026-12-20 to 2026-12-24) introduced session worktrees, JSON handoffs with schema validation, the gate set (tier, premise, plan, visual, and citation, since removed in #162), `judge`, the shared Clef client with a fallback rule, and the decision log with metrics snapshots ([docs/metrics](metrics/README.md)).
 
 Current: journal diagnostics (why a handoff check failed), advisory JSON mode documentation, and file-map cross-links between SPEC and source.
 
