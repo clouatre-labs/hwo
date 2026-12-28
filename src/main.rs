@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 pub enum Code {
     /// ok / proceed
     Ok = 0,
-    /// decision or refusal: gate stop, rework, defect, citation fail, refused clean
+    /// decision or refusal: gate stop, rework, defect, refused clean
     Decision = 1,
     /// invalid input: bad flags, unknown id, missing or invalid handoff
     Invalid = 2,

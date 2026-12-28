@@ -115,7 +115,6 @@ fn every_help_example_runs_past_parsing() {
     fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
     symlink(env!("CARGO_BIN_EXE_hwo"), bin.join("hwo")).unwrap();
     fs::write(repo.join("plan.json"), "{}").unwrap();
-    fs::write(repo.join("claims.json"), r#"{"claims":[]}"#).unwrap();
     let git = Shell::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)

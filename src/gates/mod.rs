@@ -4,7 +4,6 @@
 //! `hwo gate`: pure `propose`, `questions`, `decide` per gate (SPEC §5);
 //! the shared call, fallback, log and output live here.
 
-mod citation;
 mod plan;
 mod premise;
 mod tier;
@@ -46,9 +45,6 @@ enum Gate {
     /// Check each plan.visual[] screenshot for layout defects, one Clef call per image
     #[command(after_help = "Example: hwo gate visual --session 1766100000")]
     Visual,
-    /// Confirm or soften CHECK's mechanical citation verdict, one Clef call per 32 anchors
-    #[command(after_help = "Example: hwo gate citation --claims claims.json")]
-    Citation(citation::Args),
 }
 
 /// Runs one `hwo gate`; an unknown `--model` or `HWO_MODEL` exits 2 before any gate work.
@@ -62,7 +58,6 @@ pub fn run(args: Args) -> Outcome {
         Gate::Premise => premise::run(&ctx),
         Gate::Plan(args) => plan::run(&ctx, &args),
         Gate::Visual => visual::run(&ctx),
-        Gate::Citation(args) => citation::run(&ctx, &args),
     }
     .unwrap_or_else(|outcome| outcome)
 }

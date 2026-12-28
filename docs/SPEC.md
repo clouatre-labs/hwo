@@ -40,7 +40,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   | Code | Meaning | Agent action |
   |---|---|---|
   | 0 | ok / proceed | continue |
-  | 1 | decision or refusal: gate stop, rework, defect or citation FAIL; `session clean` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
+  | 1 | decision or refusal: gate stop, rework or defect; `session clean` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
   | 2 | invalid input: bad flags or subcommands (clap usage errors, same `{error, hint}` shape), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
   | 3 | environment unavailable: `git` or `gh` missing or failing, a file system error, all 32 candidate session ids taken; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
@@ -117,9 +117,6 @@ Each gate reads the session's handoffs, builds its Clef requests from fixed temp
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | decided by the `premise_consistent` noul: a `falsified`/`blocked` scout gives `stop` (1) at noul <= 0.3, else `soften` (0, verdict `diverges`); `sound`/`diverges` give `proceed` (0); output adds `verdict`. The report has no `disagreement` key; fallback: scout's verdict stands (`falsified`/`blocked` stop). Skip: a `sound` or `diverges` scout proceeds whatever the noul answers, so no call is made (`answers` null, `fallback` false, log row still written); a `falsified`/`blocked` scout keeps calling |
 | `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts`; gate and log `stage` are `plan_completeness`, as in the skill. Skip: a mechanical `complete` proceeds whatever the judge answers, so no call is made and the presentation-only disagreement flag on skipped complete calls is lost (`answers` null, `fallback` false, log row still written) |
 | `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); output adds `flagged` and `noul_max`; one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
-| `hwo gate citation --claims <file>` | CHECK's anchors | final verdict: `pass`/`pass_with_notes` (0), `fail` (1, also for any rejected anchor); the judge confirms or softens a mechanical FAIL, never creates one |
-
-`--claims` file: `{"claims": [{"anchor": "src/x.rs:12", "claim": "...", "verified": true}]}`. `anchor` is `path:line` or `path:start-end`, relative to the worktree; `verified` is CHECK's mechanical verdict (file exists, content in range, symbol word-boundary match +/-2 lines). Each request sends up to 32 anchors' lines (+/-2) with a `verifiable_<i>` and a `supported_<i>` noul (Cloudflare's 64-question cap); answers are merged, and any failed or incomplete request is a fallback. An anchor that does not parse, resolves outside the worktree (`..`, absolute, or through a symlink), points at a missing or non-text file, or whose start line is past the end of the file is not sent: it is listed in `rejected_anchors` with a reason and fails the gate. A mechanical FAIL softens only when both `verifiable` and `supported` nouls are > 0.3, else stands; noul <= 0.3 on a mechanical pass or on `supported` is listed in `disagreements`. Any softening or disagreement gives `pass_with_notes`. Fallback: the mechanical verdict stands, `disagreements` is `[]`. Log: `{stage: citation, issue, verdict, fallback, disagreements, wording_version}`, without `gate_decision` (no citation vocabulary in `x-gate-rules.telemetry`).
 
 Every gate takes `--model` (> `HWO_MODEL` > `clef-2`) and `--session`, before or after the gate name. `--model` is checked against the same possible values as `judge --model`; an unknown `HWO_MODEL` exits 2 with a hint; both happen before any gate work and are the only model problems that are not a fallback.
 
@@ -164,7 +161,7 @@ src/handoff.rs     stage schemas (schemars), validation, atomic write
 src/clef/          judge command, model selection, body cap (mod.rs); normalization (normalize.rs), spec validation (validate.rs), images (images.rs), request, retry, redaction (client.rs)
 src/log.rs         jsonl append
 src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
-src/gates/{tier,premise,plan,visual,citation}.rs
+src/gates/{tier,premise,plan,visual}.rs
 ```
 
 Gate logic is pure functions (`propose`, `questions`, `decide`) tested without network, the same as `furet/src/decision.rs`.
@@ -196,7 +193,7 @@ Release profile (`Cargo.toml`): `opt-level = "s"`, `lto = "fat"`, `codegen-units
 ## 7. Migration
 
 1. **hwo v0.1:** `session`, `handoff`, `judge`, `gate tier`. Then the coder skill PR: setup block, handoff validation and the tier gate call hwo.
-2. **hwo v0.2:** `gate premise|plan|visual|citation`. Then a skill PR that deletes `gates.md` payloads and `x-gate-rules`.
+2. **hwo v0.2:** `gate premise|plan|visual|citation` (`citation` was later removed, #162). Then a skill PR that deletes `gates.md` payloads and `x-gate-rules`.
 3. **Consumers:** `extensions/coder-relay` and `scripts/pi-coder-stats.py` read the new session dir; `coder-stats.sh` and `figures/` read the new log path; copy the old `coder-log/<host>.jsonl` into the new log once.
 4. **Decommission:** remove the `decisions-judge` MCP entry from client configs in dotfiles, `npm deprecate decisions-judge-mcp`, archive the repo.
 

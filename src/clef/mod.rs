@@ -30,7 +30,7 @@ use normalize::normalize_body;
 pub const MODELS: [&str; 3] = ["clef", "clef-2", "clef-flash"];
 const DEFAULT_MODEL: &str = "clef-2";
 /// Cloudflare accepts 1 to 64 questions per request.
-pub const MAX_QUESTIONS: usize = 64;
+const MAX_QUESTIONS: usize = 64;
 
 #[derive(clap::Args)]
 #[command(
