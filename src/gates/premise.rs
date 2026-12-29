@@ -3,10 +3,8 @@
 
 //! `hwo gate premise` (SPEC §5).
 //!
-//! Payload, mapping, stop rules and fallback are ported from the coder skill:
-//! `references/gates.md` (Premise gate) and `premise-gate.schema.json`
-//! `x-gate-rules` (`question`, `stop_rule`, `never_create_stop`,
-//! `disagreement_rule`, `fallback`).
+//! Question, stop threshold and fallback come from the coder skill; hwo is
+//! their single source.
 
 use serde::Serialize;
 use serde_json::{Value, json};

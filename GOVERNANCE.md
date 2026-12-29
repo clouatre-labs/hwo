@@ -4,7 +4,7 @@ hwo is developed by a single maintainer.
 
 ## Roles and responsibilities
 
-- **Project owner**: the owner of the `clouatre-labs` GitHub organization; owns the roadmap, merges and releases, holds final decision authority, and manages repository access. `CODEOWNERS` requires owner review on all paths and `security-reviewers` review on `.github/workflows/`.
+- **Project owner**: the owner of the `clouatre-labs` GitHub organization; owns the roadmap, merges and releases, holds final decision authority, and manages repository access. `CODEOWNERS` requests owner review on all paths and `security-reviewers` review on `.github/workflows/`.
 - **Contributors**: open issues and pull requests; PRs squash-merge after the `CI Result` and `DCO` checks pass (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Decision making

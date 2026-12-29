@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! `hwo gate`: pure `propose`, `questions`, `decide` per gate (SPEC §5);
+//! `hwo gate`: pure `questions` and `decide` per gate, `propose` in premise and plan (SPEC §5);
 //! the shared call, fallback, log and output live here.
 
 mod plan;
@@ -33,13 +33,13 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Gate {
-    /// Validate a proposed tier (simple or full) with one Clef noul call
+    /// Validate a proposed tier (simple or full) with at most one Clef noul call
     #[command(after_help = "Example: hwo gate tier --proposed full --files 3 --lines 40 --issue 7")]
     Tier(tier::Args),
     /// Validate the scout premise verdict (plus guard's issue_risk) before PLAN
     #[command(after_help = "Example: hwo gate premise --session 1766100000")]
     Premise,
-    /// Check the plan's external facts against the issue snapshots, with one Clef call
+    /// Check the plan's external facts against the issue snapshots, with at most one Clef call
     #[command(after_help = "Example: hwo gate plan --issue 10")]
     Plan(plan::Args),
     /// Check each plan.visual[] screenshot for layout defects, one Clef call per image
@@ -184,7 +184,7 @@ fn issue_field(issues: &[u64]) -> Value {
 /// `disagreement` where the gate surfaces one (premise omits the key).
 struct Report {
     gate: &'static str,
-    /// A stop, rework, defect or FAIL: exit 1.
+    /// A stop, rework or defect: exit 1.
     stop: bool,
     decision: &'static str,
     proposal: Value,
