@@ -5,6 +5,7 @@ mod common;
 
 use std::fs;
 
+use assert_cmd::Command;
 use serde_json::{Value, json};
 
 use common::{ID, gate, gate_with_mock, repo};
@@ -127,6 +128,49 @@ fn a_plan_without_external_facts_proceeds() {
     assert_eq!(code, Some(0));
     assert_eq!(report["decision"], "proceed");
     assert_eq!(rows[0]["field_list"], json!([]));
+}
+
+#[test]
+fn a_malformed_fact_exits_two_without_a_request() {
+    // Arrange: a listener that would hold any connection in its backlog
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+
+    for (fact, entry) in [
+        (
+            json!({"kind": "api", "value": "", "source": "issue"}),
+            "external_facts[0].value",
+        ),
+        (
+            json!({"kind": "api", "value": "x", "source": "docs"}),
+            "external_facts[0].source",
+        ),
+        (json!("str"), "external_facts[0]:"),
+        (json!(["api", "x", "issue"]), "external_facts[0]:"),
+    ] {
+        let (repo, logs) = repo(json!([fact]));
+
+        // Act
+        let output = Command::cargo_bin("hwo")
+            .unwrap()
+            .current_dir(repo.path())
+            .args(["gate", "plan", "--session", ID])
+            .env("HWO_API_BASE", &base)
+            .env("CLOUDFLARE_API_TOKEN", "test-token")
+            .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
+            .env("HWO_LOG_DIR", logs.path())
+            .output()
+            .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(2), "{fact}");
+        let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+        let hint = err["hint"].as_str().unwrap();
+        assert!(hint.contains(entry), "{fact}: {hint}");
+    }
+    let refused = listener.accept().unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]
