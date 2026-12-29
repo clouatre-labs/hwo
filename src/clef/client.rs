@@ -80,20 +80,27 @@ impl CallError {
     }
 }
 
-/// `Some((required, maximum))` when status is 422 and `errors[].message` says
-/// `Request requires N tokens; the maximum is M`; `None` on any mismatch
-/// (status, wording, non-numeric counts).
+/// `Some((required, maximum))` when status is 422 and `errors[].message`
+/// contains `Request requires N tokens; the maximum is M` anywhere in the
+/// text (an `AiError` wrapper prefix or a request-id / HTTP-status suffix is
+/// tolerated); `None` on any mismatch (status, wording, non-numeric counts).
 fn token_limit(status: u16, payload: &Value) -> Option<(u64, u64)> {
     if status != 422 {
         return None;
     }
     payload["errors"].as_array()?.iter().find_map(|e| {
-        let text = e["message"].as_str()?.strip_prefix("Request requires ")?;
+        let text = e["message"].as_str()?;
+        let text = text.split_once("Request requires ")?.1;
         let (required, text) = text.split_once(" tokens; the maximum is ")?;
-        let text = text.strip_suffix(" tokens").unwrap_or(text);
-        let text = text.strip_suffix('.').unwrap_or(text);
         let required = required.parse::<u64>().ok()?;
-        let maximum = text.parse::<u64>().ok()?;
+        let digits_end = text
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len());
+        let digits = &text[..digits_end];
+        if digits.is_empty() {
+            return None;
+        }
+        let maximum = digits.parse::<u64>().ok()?;
         Some((required, maximum))
     })
 }
@@ -298,9 +305,15 @@ mod tests {
             "success": false,
             "errors": [{"code": 0, "message": "Request requires 233432 tokens; the maximum is 65536"}],
         });
+        let wrapped = json!({
+            "success": false,
+            "errors": [{"code": 0, "message": "AiError: AiError: Request requires 240247 tokens; the maximum is 65536 (b1c720c8-dcc9-408f-b10b-b462ccb7ce30) (HTTP 422)"}],
+        });
 
-        // Act / Assert
+        // Act / Assert: both the legacy bare message and the recorded live
+        // wrapped message parse to the required/maximum pair.
         assert_eq!(token_limit(422, &payload), Some((233432, 65536)));
+        assert_eq!(token_limit(422, &wrapped), Some((240247, 65536)));
     }
 
     #[test]
@@ -310,12 +323,17 @@ mod tests {
         let garbled =
             json!({"errors": [{"message": "Request requires many tokens; the maximum is some"}]});
         let other_wording = json!({"errors": [{"message": "prompt is too long"}]});
+        let wrapped_non_numeric = json!({"errors": [{"message": "AiError: Request requires many tokens; the maximum is some (HTTP 422)"}]});
+        let wrapped_empty_maximum = json!({"errors": [{"message": "AiError: Request requires 233432 tokens; the maximum is (HTTP 422)"}]});
 
-        // Act / Assert: wrong status, non-numeric counts, and other wording are all None.
+        // Act / Assert: wrong status, non-numeric counts, other wording, and
+        // empty maximum digit runs are all None.
         assert_eq!(token_limit(400, &payload), None);
         assert_eq!(token_limit(422, &garbled), None);
         assert_eq!(token_limit(422, &other_wording), None);
         assert_eq!(token_limit(422, &Value::Null), None);
+        assert_eq!(token_limit(422, &wrapped_non_numeric), None);
+        assert_eq!(token_limit(422, &wrapped_empty_maximum), None);
     }
 
     /// Live: needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
