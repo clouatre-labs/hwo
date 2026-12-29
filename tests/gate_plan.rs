@@ -46,7 +46,7 @@ fn fallback_on_an_incomplete_plan_reworks_and_logs_one_coder_row() {
     ] {
         assert!(rows[0].get(key).is_some(), "missing {key}");
     }
-    assert_eq!(rows[0]["stage"], "plan_completeness");
+    assert_eq!(rows[0]["stage"], "plan");
     assert_eq!(rows[0]["judge_answer"], Value::Null);
     assert_eq!(rows[0]["session"], ID);
     assert_eq!(rows[0]["facts"], 2);
@@ -110,6 +110,7 @@ fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
 
     // Assert: proceed mechanically, no call and no fallback, one log row
     assert_eq!(code, Some(0));
+    assert_eq!(report["gate"], "plan");
     assert_eq!(report["proposal"], "complete");
     assert_eq!(report["decision"], "proceed");
     assert_eq!(report["answers"], Value::Null);
@@ -117,7 +118,7 @@ fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
     assert_eq!(report["disagreement"], false);
     assert!(report.get("margin").is_none());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["stage"], "plan_completeness");
+    assert_eq!(rows[0]["stage"], "plan");
     assert_eq!(rows[0]["proposal"], "complete");
     assert_eq!(rows[0]["gate_decision"], "proceed");
     assert_eq!(rows[0]["judge_answer"], Value::Null);

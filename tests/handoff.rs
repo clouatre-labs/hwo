@@ -60,70 +60,21 @@ fn fields(row: &Value) -> Vec<String> {
 }
 
 #[test]
-fn write_stores_the_input_compact_with_order_nulls_and_normalized_verdict() {
+fn invalid_file_hint_names_the_field_and_the_rerun() {
     // Arrange
     let (repo, logs, dir) = repo();
-    let body = "{\n  \"zeta\": {\"k\": [1, 2]},\n  \"verdict\": \"PASS WITH NOTES\",\n  \"pr_url\": null,\n  \"notes\": \"n\",\n  \"issues\": []\n}\n";
+    fs::write(
+        dir.join("03-build.json"),
+        r#"{"summary": 3, "files_changed": [], "test_results": {"passed": 1, "failed": 0, "skipped": 0}}"#,
+    )
+    .unwrap();
 
     // Act
     let output = hwo(
         &repo,
         &logs,
-        &["handoff", "write", "check", "--session", ID],
+        &["handoff", "validate", "build", "--session", ID],
     )
-    .write_stdin(body)
-    .output()
-    .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let path = dir.join("04-validation.json");
-    assert_eq!(report["stage"], "check");
-    assert_eq!(
-        PathBuf::from(report["path"].as_str().unwrap())
-            .canonicalize()
-            .unwrap(),
-        path
-    );
-    let written = fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        written,
-        r#"{"zeta":{"k":[1,2]},"verdict":"pass_with_notes","pr_url":null,"notes":"n","issues":[]}"#
-    );
-    let check = hwo(
-        &repo,
-        &logs,
-        &["handoff", "check", "check", "--session", ID],
-    )
-    .output()
-    .unwrap();
-    assert_eq!(check.status.code(), Some(0));
-
-    // One row for the write, one for the check, both ok with no failing field.
-    let rows = log_rows(&logs);
-    assert_eq!(rows.len(), 2);
-    for row in &rows {
-        assert_eq!(row["stage"], "handoff");
-        assert_eq!(row["session"], ID);
-        assert_eq!(row["handoff"], "check");
-        assert_eq!(row["ok"], true);
-        assert_eq!(fields(row), Vec::<String>::new());
-    }
-}
-
-#[test]
-fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
-    // Arrange
-    let (repo, logs, dir) = repo();
-
-    // Act
-    let output = hwo(
-        &repo,
-        &logs,
-        &["handoff", "write", "build", "--session", ID],
-    )
-    .write_stdin(r#"{"summary": 3, "files_changed": [], "test_results": {"passed": 1, "failed": 0, "skipped": 0}}"#)
     .output()
     .unwrap();
 
@@ -131,13 +82,13 @@ fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
     assert_eq!(output.status.code(), Some(2));
     let err = stderr_json(&output);
     assert_eq!(err["error"], "invalid");
-    assert_eq!(
-        err["hint"],
-        format!(
-            "summary: invalid type: integer `3`, expected a string; fix it and rerun `hwo handoff write build --session {ID}`"
-        )
+    let hint = err["hint"].as_str().unwrap();
+    assert!(
+        hint.ends_with(&format!(
+            "03-build.json: summary: invalid type: integer `3`, expected a string; fix it and rerun `hwo handoff validate build --session {ID}`"
+        )),
+        "{hint}"
     );
-    assert!(!dir.join("03-build.json").exists());
 
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
@@ -145,31 +96,7 @@ fn write_rejects_invalid_body_naming_every_field_and_the_rerun() {
     assert_eq!(rows[0]["handoff"], "build");
     assert_eq!(rows[0]["ok"], false);
     assert_eq!(fields(&rows[0]), vec!["summary".to_string()]);
-}
-
-#[test]
-fn write_non_json_body_logs_a_failed_row_without_fields() {
-    // Arrange
-    let (repo, logs, dir) = repo();
-
-    // Act
-    let output = hwo(
-        &repo,
-        &logs,
-        &["handoff", "write", "build", "--session", ID],
-    )
-    .write_stdin("{\"summary\": ")
-    .output()
-    .unwrap();
-
-    // Assert
-    assert_eq!(output.status.code(), Some(2));
-    assert!(!dir.join("03-build.json").exists());
-    let rows = log_rows(&logs);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["handoff"], "build");
-    assert_eq!(rows[0]["ok"], false);
-    assert!(fields(&rows[0]).is_empty());
+    assert!(rows[0].get("reason").is_none(), "{}", rows[0]);
 }
 
 #[test]
@@ -187,7 +114,7 @@ fn check_invalid_file_hint_names_the_file_and_the_first_field() {
     let output = hwo(
         &repo,
         &logs,
-        &["handoff", "check", "guard", "--session", ID],
+        &["handoff", "validate", "guard", "--session", ID],
     )
     .output()
     .unwrap();
@@ -251,9 +178,13 @@ fn check_names_a_missing_consumer_read_field() {
         fs::write(dir.join(file), body).unwrap();
 
         // Act
-        let output = hwo(&repo, &logs, &["handoff", "check", stage, "--session", ID])
-            .output()
-            .unwrap();
+        let output = hwo(
+            &repo,
+            &logs,
+            &["handoff", "validate", stage, "--session", ID],
+        )
+        .output()
+        .unwrap();
 
         // Assert
         assert_eq!(output.status.code(), Some(2), "{stage}: {field}");
@@ -282,16 +213,26 @@ fn check_pass_passes_without_retry_instructions() {
     let output = hwo(
         &repo,
         &logs,
-        &["handoff", "check", "check", "--session", ID],
+        &["handoff", "validate", "check", "--session", ID],
     )
     .output()
     .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage"], "check");
+    assert_eq!(
+        PathBuf::from(report["path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        dir.join("04-validation.json")
+    );
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["ok"], true);
+    assert_eq!(fields(&rows[0]), Vec::<String>::new());
+    assert!(rows[0].get("reason").is_none(), "{}", rows[0]);
 }
 
 #[test]
@@ -303,7 +244,7 @@ fn check_missing_file_hints_to_respawn_author() {
     let output = hwo(
         &repo,
         &logs,
-        &["handoff", "check", "scout", "--session", ID],
+        &["handoff", "validate", "scout", "--session", ID],
     )
     .output()
     .unwrap();
@@ -349,7 +290,7 @@ fn check_rejects_null_verdict_payloads_naming_the_field() {
         let output = hwo(
             &repo,
             &logs,
-            &["handoff", "check", "scout", "--session", ID],
+            &["handoff", "validate", "scout", "--session", ID],
         )
         .output()
         .unwrap();
@@ -373,7 +314,7 @@ fn check_unknown_session_exits_two() {
     let output = hwo(
         &repo,
         &logs,
-        &["handoff", "check", "plan", "--session", "42"],
+        &["handoff", "validate", "plan", "--session", "42"],
     )
     .output()
     .unwrap();
@@ -431,7 +372,7 @@ fn check_infers_session_from_worktree_cwd() {
     let output = Command::cargo_bin("hwo")
         .unwrap()
         .current_dir(&cwd)
-        .args(["handoff", "check", "build"])
+        .args(["handoff", "validate", "build"])
         .env("HWO_LOG_DIR", logs.path())
         .output()
         .unwrap();
@@ -449,7 +390,7 @@ fn non_numeric_session_id_exits_two() {
     let output = hwo(
         &repo,
         &logs,
-        &["handoff", "check", "plan", "--session", "../x"],
+        &["handoff", "validate", "plan", "--session", "../x"],
     )
     .output()
     .unwrap();
@@ -478,7 +419,7 @@ fn check_with_an_unusable_log_dir_leaves_output_unchanged() {
     let output = Command::cargo_bin("hwo")
         .unwrap()
         .current_dir(repo.path())
-        .args(["handoff", "check", "guard", "--session", ID])
+        .args(["handoff", "validate", "guard", "--session", ID])
         .env("HWO_LOG_DIR", &unusable)
         .output()
         .unwrap();
@@ -531,7 +472,7 @@ fn check_failure_rows_carry_the_reason_for_their_mode() {
         let output = hwo(
             &repo,
             &logs,
-            &["handoff", "check", "guard", "--session", ID],
+            &["handoff", "validate", "guard", "--session", ID],
         )
         .output()
         .unwrap();
@@ -547,51 +488,4 @@ fn check_failure_rows_carry_the_reason_for_their_mode() {
         assert_eq!(fields(&rows[0]), Vec::<String>::new(), "{name}");
         assert_eq!(rows[0]["reason"], *reason, "{name}");
     }
-}
-
-#[test]
-fn pass_and_write_rows_carry_no_reason_key() {
-    // Arrange
-    let (repo, logs, dir) = repo();
-
-    // Act: one failed write (non-JSON stdin), one ok write, one ok check.
-    let failed_write = hwo(
-        &repo,
-        &logs,
-        &["handoff", "write", "build", "--session", ID],
-    )
-    .write_stdin("{")
-    .output()
-    .unwrap();
-    assert_eq!(failed_write.status.code(), Some(2));
-    let ok_write = hwo(
-        &repo,
-        &logs,
-        &["handoff", "write", "build", "--session", ID],
-    )
-    .write_stdin(
-        r#"{"summary":"s","files_changed":[],"test_results":{"passed":0,"failed":0,"skipped":0}}"#,
-    )
-    .output()
-    .unwrap();
-    assert_eq!(ok_write.status.code(), Some(0));
-    let ok_check = hwo(
-        &repo,
-        &logs,
-        &["handoff", "check", "build", "--session", ID],
-    )
-    .output()
-    .unwrap();
-    assert_eq!(ok_check.status.code(), Some(0));
-
-    // Assert: no row carries a `reason` key, whatever its `ok` or verb.
-    let rows = log_rows(&logs);
-    assert_eq!(rows.len(), 3);
-    for row in &rows {
-        assert!(row.get("reason").is_none(), "{row}");
-    }
-    assert_eq!(rows[0]["ok"], false);
-    assert_eq!(rows[1]["ok"], true);
-    assert_eq!(rows[2]["ok"], true);
-    assert!(dir.join("03-build.json").exists());
 }

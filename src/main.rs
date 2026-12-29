@@ -102,8 +102,8 @@ enum Noun {
     /// Agent sessions on git worktrees (e.g. `hwo session new --issue 3`)
     #[command(after_help = "Example: hwo session new --issue 3")]
     Session(session::Args),
-    /// JSON handoffs between agents (e.g. `hwo handoff check plan`)
-    #[command(after_help = "Example: hwo handoff check plan")]
+    /// JSON handoffs between agents (e.g. `hwo handoff validate plan`)
+    #[command(after_help = "Example: hwo handoff validate plan")]
     Handoff(handoff::Args),
     /// Clef decision gates (e.g. `hwo gate tier --proposed simple --files 2 --lines 40`)
     #[command(after_help = "Example: hwo gate tier --proposed simple --files 2 --lines 40")]

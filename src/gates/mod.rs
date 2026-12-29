@@ -130,7 +130,7 @@ impl Ctx {
         Ok(texts.join("\n\n---\n\n"))
     }
 
-    /// The `stage` handoff validated as `hwo handoff check`; `None` when absent.
+    /// The `stage` handoff validated as `hwo handoff validate`; `None` when absent.
     fn handoff(&self, stage: Stage) -> Result<Option<Value>, Outcome> {
         handoff::read(stage, &self.session.dir, self.session.id)
     }

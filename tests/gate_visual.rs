@@ -147,6 +147,6 @@ fn invalid_plan_exits_two_like_every_gate() {
         err["hint"]
             .as_str()
             .unwrap()
-            .contains("hwo handoff check plan --session")
+            .contains("hwo handoff validate plan --session")
     );
 }

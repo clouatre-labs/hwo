@@ -28,7 +28,7 @@ Reporters who follow this process will be credited in the advisory unless they r
 
 Controls in this repository and release pipeline support these claims:
 
-- **Memory and injection safety.** Written entirely in memory-safe Rust; no dynamic code execution and no shell interpolation. Inputs are typed (`clap`) and validated (`serde`/`schemars`); `hwo handoff check` is the authoritative validator (SPEC §2) and invalid input exits 2 with a hint.
+- **Memory and injection safety.** Written entirely in memory-safe Rust; no dynamic code execution and no shell interpolation. Inputs are typed (`clap`) and validated (`serde`/`schemars`); `hwo handoff validate` is the authoritative validator (SPEC §2) and invalid input exits 2 with a hint.
 - **Failure containment.** Gates apply their documented fallback rule when Clef is unreachable; outbound network is limited to Cloudflare Workers AI, `git fetch` and `gh` (SPEC §2).
 - **Supply chain.** Every dependency is pinned in `Cargo.lock`; release builds use `--locked`; `cargo-deny` checks advisories and licenses in CI; Renovate proposes updates; Actions are SHA-pinned and scanned with zizmor.
 - **Release integrity.** Release tags are GPG-signed and must match the `Cargo.toml` version before publish; binaries carry SHA-256 checksums and SLSA build provenance; crates.io publishing uses OIDC trusted publishing from the `release` Environment.
