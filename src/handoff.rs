@@ -3,8 +3,8 @@
 
 //! `hwo handoff`: stage schemas (schemars), validation, atomic write (SPEC §5).
 //!
-//! Each stage type declares only the fields consumers read; other fields pass
-//! through, and `write` stores the input itself, compacted.
+//! Each stage type declares the fields consumers read and the optional ones
+//! agents write; others pass through, and `write` stores the input itself, compacted.
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -788,7 +788,7 @@ fn check(stage: Stage, session: Option<u64>) -> Outcome {
                     log_handoff(&repo, stage, id, false, fields, Some(REASON_NOT_JSON));
                 }
                 Some(fields) => log_handoff(&repo, stage, id, false, fields, None),
-                // Unreadable: today no row is logged; log one with empty fields.
+                // Unreadable: logged with empty fields.
                 None => log_handoff(&repo, stage, id, false, &[], Some(REASON_UNREADABLE)),
             }
             outcome

@@ -25,7 +25,7 @@ Review only what the PR changes. Do not flag issues in files the PR does not tou
 
 - Every command emits exactly one compact JSON object on stdout, or one `{"error", "hint"}` object on
   stderr, with exit codes 0/1/2/3 per `docs/SPEC.md` §3; flag any other `println!`/`eprintln!` output.
-- Gate logic stays pure (`propose`, `questions`, `decide`) and is tested without network.
+- Gate logic stays pure (`questions`, `decide`, and `propose` in premise and plan) and is tested without network.
 - Flag dependencies outside the `docs/SPEC.md` §6 table.
 - Flag `CLOUDFLARE_API_TOKEN` or account ids that could reach an error string unredacted.
 - Do not flag `.unwrap()` in test code; it is acceptable there.

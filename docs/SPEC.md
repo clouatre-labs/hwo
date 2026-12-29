@@ -1,6 +1,6 @@
 # hwo specification
 
-Status: accepted; implemented through v0.3.0. Replaces `decisions-judge-mcp` in the coder skill; `furet` keeps PR review.
+Status: accepted and implemented. Replaces `decisions-judge-mcp` in the coder skill; `furet` keeps PR review.
 
 ## 1. Why
 
@@ -28,7 +28,7 @@ In: agent sessions on git worktrees, JSON handoffs between agents, Clef decision
 
 Provider JSON mode is advisory (Workers AI does not guarantee schema conformance); `hwo handoff check` is the authoritative validator. hwo owns the session state no harness provides (worktree, branch, handoff dir, phase and PR tracking); harness worktree ergonomics (`claude --worktree`, pi subagent isolation) complement it, not replace it.
 
-Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI and `gh` (issue snapshots in `session new`, the squash-merge lookup in `session clean`).
+Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI, `git fetch` (`session new`) and `gh` (issue snapshots in `session new`, the squash-merge lookup in `session clean`).
 
 ## 3. LLM-facing conventions
 
@@ -42,7 +42,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   | 0 | ok / proceed | continue |
   | 1 | decision or refusal: gate stop, rework or defect; `session clean` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
   | 2 | invalid input: bad flags or subcommands (clap usage errors, same `{error, hint}` shape), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
-  | 3 | environment unavailable: `git` or `gh` missing or failing, a file system error, all 32 candidate session ids taken; for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
+  | 3 | environment unavailable: `git` or `gh` missing or failing, a file system error, all 32 candidate session ids taken, the worktree lock held by another session (§4); for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
 - Gates never exit 3 for model problems, missing credentials included: they apply their own fallback rule and report `"fallback": true` with exit 0 or 1, as the skill does today. They exit 3 only for git or file system failures.
 - Session resolution: `--session <id>`, else inferred when the cwd is inside `.worktrees/<id>`. Delegates never pass paths they can infer.
@@ -94,7 +94,7 @@ Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
 | `hwo handoff check <stage>` | validates the file in place (agent wrote it directly); logs one decision row (§4) |
 | `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts: one description per field, the schema `write` and `check` validate against |
 
-Validation is tolerant: required fields are type-checked by deserializing into the stage types the schema comes from, other fields pass through unchecked; the `invalid` hint names the first failing field by full path (`premise.need.consumer: missing`; deserialization stops there, except the plan's full tier, which still lists every missing key at once, and a `fail` check's blank `retry_instructions`, which is always reported), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
+Validation is tolerant: required fields are type-checked by deserializing into the stage types the schema comes from, optional declared fields are type-checked when present, undeclared fields pass through unchecked; the `invalid` hint names the first failing field by full path (`premise.need.consumer: missing`; deserialization stops there, except the plan's full tier, which still lists every missing key at once, and a `fail` check's blank `retry_instructions`, which is always reported), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
 
 | Stage | File | Required |
 |---|---|---|
@@ -105,7 +105,7 @@ Validation is tolerant: required fields are type-checked by deserializing into t
 | build | `03-build.json` | `summary`, `files_changed` (strings), `test_results` (`passed`, `failed`, `skipped` integers) |
 | check | `04-validation.json` | `verdict` (`pass`/`pass_with_notes`/`fail`; `PASS`, `PASS WITH NOTES`, `FAIL` accepted and written lowercase), `notes`, `issues` (array); `pr_url` optional (string or null); `retry_instructions` (string) required and non-empty when `verdict` is `fail`, optional otherwise |
 
-Fields without a type note are strings. The remaining fields the agent files ask for (`session_id` everywhere, scout's `relevant_files`/`patterns`/`approaches`, guard's `scout_verification`/`safety_ranking`/`issue_risk.evidence`, check's `timestamp`/`branch`/`plan_requirements`/`checks`/`constraints_verified`/`security_summary`/`security_findings`/`line_count`) are optional: `handoff schema` describes them and their item shapes, `write` and `check` accept their absence. `write` and `check` resolve the session as in section 3 (`--session <id>`, else the cwd); a missing file exits 2 with `error: missing` and a hint to re-spawn its author.
+Fields without a type note are strings. The remaining fields the agent files ask for (`session_id` in scout, guard, build and check, scout's `relevant_files`/`patterns`/`approaches`, guard's `scout_verification`/`safety_ranking`/`issue_risk.evidence`, check's `timestamp`/`branch`/`plan_requirements`/`checks`/`constraints_verified`/`security_summary`/`security_findings`/`line_count`) are optional: `handoff schema` describes them and their item shapes, `write` and `check` accept their absence. `write` and `check` resolve the session as in section 3 (`--session <id>`, else the cwd); a missing file exits 2 with `error: missing` and a hint to re-spawn its author.
 
 ### gate
 
@@ -115,12 +115,12 @@ Each gate reads the session's handoffs, builds its Clef requests from fixed temp
 |---|---|---|
 | `hwo gate tier --proposed <tier> --files N --lines N [--issue N]...` | issue snapshots (all of the session's when `--issue` is omitted) | `confirm`/`demote`/`escalate` (0); adds `tier` and `noul`. Binary `simple` vs `full`. One `tier_<N>` `noul` per issue, plus `tier_task` for a task (one `tier` question without either), each issue's text under `state.issue_text.tier_<N>`; `min(noul) >= 0.75` and `files <= 1 && lines < 50` yields `simple`, else `full`. Fallback: proposal stands, escalated to `full` when `--files` > 1 or `--lines` >= 50. Skip: the ceiling (`--files` > 1 or `--lines` >= 50) forces `full` whatever the noul answers, so no call is made (`answers` null, `fallback` false, log row still written) |
 | `hwo gate premise` | scout (+ guard `issue_risk`, else "none found") + issue snapshots | decided by the `premise_consistent` noul: a `falsified`/`blocked` scout gives `stop` (1) at noul <= 0.3, else `soften` (0, verdict `diverges`); `sound`/`diverges` give `proceed` (0); output adds `verdict`. The report has no `disagreement` key; fallback: scout's verdict stands (`falsified`/`blocked` stop). Skip: a `sound` or `diverges` scout proceeds whatever the noul answers, so no call is made (`answers` null, `fallback` false, log row still written); a `falsified`/`blocked` scout keeps calling |
-| `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts`; gate and log `stage` are `plan_completeness`, as in the skill. Skip: a mechanical `complete` proceeds whatever the judge answers, so no call is made and the presentation-only disagreement flag on skipped complete calls is lost (`answers` null, `fallback` false, log row still written) |
+| `hwo gate plan [--issue N]...` | plan + issue snapshots | `proceed` (0), `rework` (1) when the mechanical fact rule finds a fact incomplete and the judge agrees or falls back; output adds `offending_facts`; gate and log `stage` are `plan_completeness`, as in the skill. Skip: a mechanical `complete` proceeds whatever the judge answers, so no call is made (`answers` null, `fallback` false, log row still written) |
 | `hwo gate visual` | `plan.visual[]` + `shot-<slug>.png` | `pass` (0), `defect` (1) with the flagged pages (any `noul` >= 0.5); output adds `flagged` and `noul_max`; one request per image; the slug of a page or route trims `/` at both ends and turns inner `/` into `-` (`/` is `index`); a missing screenshot or an invalid plan exits 2; an empty or absent `visual[]` passes with no call and no log row; a failed request proceeds as `pass` with `fallback: true` unless another page is a defect |
 
 Every gate takes `--model` (> `HWO_MODEL` > `clef-2`) and `--session`, before or after the gate name. `--model` is checked against the same possible values as `judge --model`; an unknown `HWO_MODEL` exits 2 with a hint; both happen before any gate work and are the only model problems that are not a fallback.
 
-Templates and thresholds are Rust constants ported verbatim from `gates.md` and `x-gate-rules`, versioned by `WORDING_VERSION` (logged, as in furet). hwo becomes their single source; `x-gate-rules` is deleted from the skill.
+Templates and thresholds are Rust constants, versioned by `WORDING_VERSION` (logged, as in furet); hwo is their single source.
 
 ### judge
 
@@ -151,7 +151,7 @@ Templates and thresholds are Rust constants ported verbatim from `gates.md` and 
 
 ## 6. Architecture
 
-One binary crate, about 3.6k lines plus 4k lines of tests, no async.
+One binary crate, no async.
 
 ```text
 src/main.rs        clap derive, JSON output, exit codes
@@ -164,7 +164,7 @@ src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff 
 src/gates/{tier,premise,plan,visual}.rs
 ```
 
-Gate logic is pure functions (`propose`, `questions`, `decide`) tested without network, the same as `furet/src/decision.rs`.
+Gate logic is pure functions (`questions` and `decide`, plus `propose` in premise and plan) tested without network, as in `furet/src/decision/`.
 
 ### Dependencies (latest stable, verified on crates.io 2026-12-19)
 
@@ -182,11 +182,11 @@ Gate logic is pure functions (`propose`, `questions`, `decide`) tested without n
 
 Dev: `assert_cmd` 2.2, `tempfile` 3.27 (integration tests on a temp git repo).
 
-Rejected: anyhow (its one call site formatted an I/O error; `std::io::Result` with the path in the message suffices), tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; no locks needed), thiserror (no library), jsonschema (~52 transitive crates and frequent breaking 0.x releases; serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
+Rejected: anyhow (its one call site formatted an I/O error; `std::io::Result` with the path in the message suffices), tokio and reqwest (no concurrency needed), fs2 (unmaintained since 2018; the one lock is an atomic `mkdir`), thiserror (no library), jsonschema (~52 transitive crates and frequent breaking 0.x releases; serde types validate), gix (shelling out to git matches the skill today), tracing (no async), mock HTTP crates (gate logic is pure).
 
 Scaffold: create the repo from `clouatre-labs/template-code-repo` (governance files, REUSE, commitlint, markdownlint), then copy the Rust pieces from furet (`rust-toolchain.toml`, `deny.toml`, CI and release workflows).
 
-Toolchain: Rust 1.100.1 (current stable), edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet, in `.github/workflows/release.yml` (AGENTS.md, Releases).
+Toolchain: pinned in `rust-toolchain.toml`, edition 2024; CI as furet (`clippy --profile ci`, `cargo test`, `cargo deny`); release as furet, in `.github/workflows/release.yml` (AGENTS.md, Releases).
 
 Release profile (`Cargo.toml`): `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`; panic strategy stays `unwind` so a panic keeps the Rust exit code 101 that §3 owns and destructors run. Rationale, measured 2026-12-21 (hyperfine, macOS arm64, builds differing only in opt-level, all with fat LTO + one codegen unit + stripped symbols): shipped tar.gz archive 2.5 to 1.4 MB (-44%; the raw binary is 6.1 to 2.9 MB, most of the stock size is compressed away by gzip); on the JSON hot path (`handoff check` over a 1.5 MB plan) `3` was 16.7 ms against `"s"`'s 17.5 ms and startup (`--version`, `session list`) was within noise, so the 1.4 MB of raw size that `3` costs buys under 2 ms on any shipped command. `"z"` (2.4 MB raw) ties `"s"` here but suppresses loop vectorization and inlining, a measured 10-35% regression risk on serde-heavy paths elsewhere; `panic = "abort"` was rejected on exit-code semantics, not size.
 
