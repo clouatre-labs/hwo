@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 pub enum Code {
     /// ok / proceed
     Ok = 0,
-    /// decision or refusal: gate stop, rework, defect, refused clean
+    /// decision or refusal: gate stop, rework, defect, refused delete
     Decision = 1,
     /// invalid input: bad flags, unknown id, missing or invalid handoff
     Invalid = 2,
@@ -90,7 +90,7 @@ impl Outcome {
     name = "hwo",
     version,
     about = "Agent sessions, JSON handoffs and Clef decision gates for coding agents",
-    after_help = "Example: hwo session new --issue 3"
+    after_help = "Example: hwo session create --issue 3"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -99,8 +99,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Noun {
-    /// Agent sessions on git worktrees (e.g. `hwo session new --issue 3`)
-    #[command(after_help = "Example: hwo session new --issue 3")]
+    /// Agent sessions on git worktrees (e.g. `hwo session create --issue 3`)
+    #[command(after_help = "Example: hwo session create --issue 3")]
     Session(session::Args),
     /// JSON handoffs between agents (e.g. `hwo handoff validate plan`)
     #[command(after_help = "Example: hwo handoff validate plan")]

@@ -27,7 +27,7 @@ Prebuilt binaries with SHA-256 checksums and SLSA build provenance are on [GitHu
 An agent starts a session, writes a handoff, gets told exactly what to fix, and asks a gate (output shortened):
 
 ```console
-$ hwo session new --task "Add a --json flag to list"
+$ hwo session create --task "Add a --json flag to list"
 {"branch":"feat/session-1797772869","dir":"~/app/.git/hwo/1797772869","issues":[],"session":"1797772869","worktree":"~/app/.worktrees/1797772869"}
 
 $ cd ~/app/.worktrees/1797772869

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! `hwo session`: new, resume, list, clean (SPEC §5).
+//! `hwo session`: create, resume, list, delete (SPEC §5).
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -28,9 +28,9 @@ pub struct Args {
 enum Verb {
     /// Create a worktree, branch and session dir from origin/<base>
     #[command(
-        after_help = "Example: hwo session new --base main --task 'Add a --json flag to list'"
+        after_help = "Example: hwo session create --base main --task 'Add a --json flag to list'"
     )]
-    New {
+    Create {
         /// Branch to start from (fetched from origin)
         #[arg(long, default_value = "main", value_parser = branch_name)]
         base: String,
@@ -54,8 +54,8 @@ enum Verb {
     #[command(after_help = "Example: hwo session list")]
     List,
     /// Remove a session's worktree and branch
-    #[command(after_help = "Example: hwo session clean --session 1766170000 --purge")]
-    Clean {
+    #[command(after_help = "Example: hwo session delete --session 1766170000 --purge")]
+    Delete {
         /// Session id; inferred when the cwd is inside .worktrees/<id>
         id: Option<u64>,
         /// Session id (same as the positional form)
@@ -76,16 +76,16 @@ enum Verb {
 /// Runs one `hwo session` verb.
 pub fn run(args: Args) -> Outcome {
     let result = match args.verb {
-        Verb::New { base, issues, task } => new(&base, &issues, task.as_deref()),
+        Verb::Create { base, issues, task } => create(&base, &issues, task.as_deref()),
         Verb::Resume { id, session } => resume(id.or(session)),
         Verb::List => list(),
-        Verb::Clean {
+        Verb::Delete {
             id,
             session,
             force,
             purge,
             base,
-        } => clean(id.or(session), force, purge, &base),
+        } => delete(id.or(session), force, purge, &base),
     };
     result.map_or_else(|fail| fail, |report| Outcome::Report(Code::Ok, report))
 }
@@ -274,7 +274,7 @@ pub fn resolve(id: Option<u64>) -> Result<(Repo, Session), Outcome> {
     let ids: Vec<String> = known.iter().map(u64::to_string).collect();
     let listed = ids.join(", ");
     let hint = if known.is_empty() {
-        "no sessions exist; start one with `hwo session new`".to_string()
+        "no sessions exist; start one with `hwo session create`".to_string()
     } else {
         format!("known sessions: {listed}; pass one with --session <id> or run `hwo session list`")
     };
@@ -314,7 +314,7 @@ fn phase(progress: &Value) -> Value {
     json!(pending)
 }
 
-/// Ids tried per `new` before giving up, so a persistent failure cannot loop.
+/// Ids tried per `create` before giving up, so a persistent failure cannot loop.
 const MAX_IDS: u64 = 32;
 
 /// Longest a session waits for a sibling holding the worktree lock before failing.
@@ -380,7 +380,7 @@ impl Drop for WorktreeLock {
     }
 }
 
-fn new(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome> {
+fn create(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome> {
     if task.is_some_and(|t| t.trim().is_empty()) {
         return Err(Outcome::fail(
             Code::Invalid,
@@ -425,7 +425,7 @@ fn new(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outcome>
     Ok(session.report(Some(&session.branch), issues))
 }
 
-/// `git fetch origin <base>`; a ref-lock error from a concurrent `new` counts as fetched.
+/// `git fetch origin <base>`; a ref-lock error from a concurrent `create` counts as fetched.
 fn fetch(repo: &Repo, base: &str) -> Result<(), Outcome> {
     let tracking = format!("refs/remotes/origin/{base}");
     match git(&repo.root, &["fetch", "origin", base]) {
@@ -475,7 +475,7 @@ fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
             let _ = git(&repo.root, &["branch", "-D", &s.branch]);
             let _ = fs::remove_dir_all(&s.dir);
             let hint = format!(
-                "make {} a writable directory (or remove it), then rerun `hwo session new`",
+                "make {} a writable directory (or remove it), then rerun `hwo session create`",
                 repo.root.join(".worktrees").display()
             );
             return Err(rehint(e, hint));
@@ -485,7 +485,7 @@ fn add_worktree(repo: &Repo, start: &str) -> Result<Session, Outcome> {
     Err(Outcome::fail(
         Code::Unavailable,
         format!("session ids {first}..{} are all taken", first + MAX_IDS),
-        "remove stale sessions with `hwo session clean --session <id>`, then rerun",
+        "remove stale sessions with `hwo session delete --session <id>`, then rerun",
     ))
 }
 
@@ -515,7 +515,7 @@ fn resume(id: Option<u64>) -> Result<Value, Outcome> {
                     "session {} has no worktree and no branch {}",
                     s.id, s.branch
                 ),
-                "start a fresh session with `hwo session new`",
+                "start a fresh session with `hwo session create`",
             ));
         }
         let path = s.worktree.display().to_string();
@@ -553,7 +553,7 @@ fn list() -> Result<Value, Outcome> {
     Ok(json!({ "sessions": sessions }))
 }
 
-fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value, Outcome> {
+fn delete(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value, Outcome> {
     let (repo, s) = resolve(id)?;
     let attached = s.attached();
     // A leftover directory git cannot read (admin dir pruned or deleted).
@@ -590,7 +590,7 @@ fn clean(id: Option<u64>, force: bool, purge: bool, base: &str) -> Result<Value,
     }))
 }
 
-/// Deletes the `feat/session-<id>` branch `new` created, left behind when the worktree moved
+/// Deletes the `feat/session-<id>` branch `create` created, left behind when the worktree moved
 /// to another branch; kept when `origin/<base>` does not contain its tip.
 fn remove_placeholder(repo: &Repo, s: &Session, base: &str) -> Result<(), Outcome> {
     let local = format!("refs/heads/{}", s.branch);
@@ -607,7 +607,7 @@ fn remove_placeholder(repo: &Repo, s: &Session, base: &str) -> Result<(), Outcom
     Ok(())
 }
 
-/// Refuses (exit 1) a clean that would lose work: a broken or dirty worktree, a detached
+/// Refuses (exit 1) a delete that would lose work: a broken or dirty worktree, a detached
 /// HEAD no branch or `origin/<base>` contains, or an unmerged branch.
 fn guard(
     repo: &Repo,
@@ -616,7 +616,7 @@ fn guard(
     head: Option<&str>,
     base: &str,
 ) -> Result<(), Outcome> {
-    let retry = format!("or rerun `hwo session clean --session {} --force`", s.id);
+    let retry = format!("or rerun `hwo session delete --session {} --force`", s.id);
     let wt = s.worktree.display();
     if !attached && s.worktree.exists() {
         return Err(Outcome::fail(

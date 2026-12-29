@@ -39,7 +39,10 @@ fn json_line(stderr: &[u8]) -> Value {
 #[test]
 fn usage_error_is_one_json_line_exiting_two() {
     // Arrange / Act
-    let output = hwo().args(["session", "new", "--bogus"]).output().unwrap();
+    let output = hwo()
+        .args(["session", "create", "--bogus"])
+        .output()
+        .unwrap();
 
     // Assert
     assert_eq!(output.status.code(), Some(2));
@@ -50,7 +53,7 @@ fn usage_error_is_one_json_line_exiting_two() {
         err["hint"]
             .as_str()
             .unwrap()
-            .contains("Usage: hwo session new")
+            .contains("Usage: hwo session create")
     );
 }
 
