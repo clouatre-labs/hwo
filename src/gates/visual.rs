@@ -13,9 +13,14 @@ use crate::handoff::Stage;
 use crate::{Code, Outcome, clef};
 
 /// Version of the question wording below; bump on any text change.
-pub const WORDING_VERSION: u32 = 1;
+pub const WORDING_VERSION: u32 = 2;
 /// `noul` at or above this flags a layout defect.
 const DEFECT_THRESHOLD: f64 = 0.5;
+/// `criteria` for the per-page `defect` noul.
+const TRUE_CRITERION: &str =
+    "the defect named in the per-page instructions is visible on this page";
+/// `criteria` for the per-page `defect` noul.
+const FALSE_CRITERION: &str = "that defect is not visible on this page";
 
 /// The `gates.md` noul question for one page, verbatim.
 fn wording(page: &str) -> String {
@@ -39,7 +44,13 @@ pub fn slug(page: &str) -> String {
 pub fn questions(page: &str) -> Value {
     json!({
         "state": { "page": page },
-        "questions": { "defect": { "type": "noul", "instructions": wording(page) } }
+        "questions": {
+            "defect": {
+                "type": "noul",
+                "instructions": wording(page),
+                "criteria": { "true": TRUE_CRITERION, "false": FALSE_CRITERION },
+            }
+        }
     })
 }
 
@@ -281,6 +292,7 @@ mod tests {
             q["instructions"],
             "Does the rendering in `home` show a layout defect: misalignment, overlap, missing styles, or broken rendering?"
         );
-        assert!(q.get("criteria").is_none());
+        assert_eq!(q["criteria"]["true"], TRUE_CRITERION);
+        assert_eq!(q["criteria"]["false"], FALSE_CRITERION);
     }
 }
