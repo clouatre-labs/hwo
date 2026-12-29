@@ -152,8 +152,8 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let facts = (plan["external_facts"].as_array().cloned()).unwrap_or_default();
     let (proposal, offending) = propose(&facts, &text);
     // A mechanical `complete` proceeds whatever the judge answers: skip the call.
-    let (answer, answers, error) = if proposal == "complete" {
-        (None, Value::Null, None)
+    let (answer, answers, input_tokens, error) = if proposal == "complete" {
+        (None, Value::Null, None, None)
     } else {
         ctx.judged(
             &questions(&text, &facts, proposal),
@@ -184,6 +184,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         answers,
         error,
         disagreement: Some(disagreement(answer.as_ref())),
+        input_tokens,
         extra,
     }
     .emit(ctx, row)

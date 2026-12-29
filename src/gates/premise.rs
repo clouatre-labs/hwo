@@ -118,12 +118,12 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         ));
     };
     // A `sound` or `diverges` scout proceeds whatever the noul answers: skip the call.
-    let (verdict, decision, answer, answers, error) =
+    let (verdict, decision, answer, answers, input_tokens, error) =
         if matches!(proposed, Verdict::Sound | Verdict::Diverges) {
             let (verdict, decision) = fallback(proposed);
-            (verdict, decision, None, Value::Null, None)
+            (verdict, decision, None, Value::Null, None, None)
         } else {
-            let (answer, answers, error) = ctx.judged(
+            let (answer, answers, input_tokens, error) = ctx.judged(
                 &questions(&scout, guard.as_ref(), &text),
                 Answer::parse,
                 "a valid `premise_consistent` noul",
@@ -132,7 +132,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
                 Some(answer) => decide(proposed, answer.consistent),
                 None => fallback(proposed),
             };
-            (verdict, decision, answer, answers, error)
+            (verdict, decision, answer, answers, input_tokens, error)
         };
     let row = json!({
         "issue": issue_field(&issues),
@@ -149,6 +149,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         answers,
         error,
         disagreement: None,
+        input_tokens,
         extra: json!({ "verdict": verdict }),
     }
     .emit(ctx, row)

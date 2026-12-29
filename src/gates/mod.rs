@@ -69,8 +69,9 @@ struct Ctx {
     clef: Clef,
 }
 
-/// A judged answer: the parsed value, the raw answers and the fallback reason.
-type Judged<T> = (Option<T>, Value, Option<String>);
+/// A judged answer: the parsed value, the raw answers, the usage `input_tokens`
+/// and the fallback reason.
+type Judged<T> = (Option<T>, Value, Option<u64>, Option<String>);
 
 impl Ctx {
     fn new(args: &Args) -> Result<Ctx, Outcome> {
@@ -141,12 +142,10 @@ impl Ctx {
             .ok_or_else(|| handoff::missing(&path, stage))
     }
 
-    /// One Clef request; `Err` is the fallback reason, never fatal.
+    /// One Clef request; `Ok` is the full unwrapped result (`answers`, `usage`),
+    /// `Err` the fallback reason, never fatal.
     fn ask(&self, body: &Value) -> Result<Value, String> {
-        self.clef
-            .call(body, None)
-            .map_err(|e| e.fallback())
-            .map(|r| r["answers"].clone())
+        self.clef.call(body, None).map_err(|e| e.fallback())
     }
 
     /// [`Ctx::ask`], then `parse`; an answer `parse` rejects lacks `what` and falls back.
@@ -156,16 +155,24 @@ impl Ctx {
         parse: impl FnOnce(&Value) -> Option<T>,
         what: &str,
     ) -> Judged<T> {
-        let parsed = self.ask(body).and_then(|answers| {
-            parse(&answers)
-                .map(|t| (t, answers))
+        let parsed = self.ask(body).and_then(|result| {
+            let answers = &result["answers"];
+            let input_tokens = input_tokens_of(&result);
+            parse(answers)
+                .map(|t| (t, answers.clone(), input_tokens))
                 .ok_or_else(|| format!("answer lacks {what}"))
         });
         match parsed {
-            Ok((t, answers)) => (Some(t), answers, None),
-            Err(error) => (None, Value::Null, Some(error)),
+            Ok((t, answers, input_tokens)) => (Some(t), answers, input_tokens, None),
+            Err(error) => (None, Value::Null, None, Some(error)),
         }
     }
+}
+
+/// `usage.input_tokens` of an unwrapped Clef result; `None` when absent, null or
+/// not an integer.
+fn input_tokens_of(result: &Value) -> Option<u64> {
+    result["usage"]["input_tokens"].as_u64()
 }
 
 /// `issue` log value: one number, several joined by commas, none null.
@@ -193,6 +200,9 @@ struct Report {
     /// Fallback reason; `Some` sets `fallback: true`.
     error: Option<String>,
     disagreement: Option<bool>,
+    /// `usage.input_tokens` of a real call; `None` when skipped, on fallback or
+    /// when the provider returned no usage.
+    input_tokens: Option<u64>,
     /// Gate-specific output fields, merged into the report.
     extra: Value,
 }
@@ -219,16 +229,25 @@ impl Report {
         (if self.stop { Code::Decision } else { Code::Ok }, out)
     }
 
-    /// Appends `row` (with `stage`, `model`, `fallback` and any fallback `error`) to the log,
-    /// then prints the report.
-    fn emit(self, ctx: &Ctx, mut row: Value) -> Result<Outcome, Outcome> {
+    /// The log row for this report: `stage`, `model`, `fallback`, any fallback
+    /// `error`, and `input_tokens` as an integer only when the call carried usage.
+    fn log_row(&self, model: &str, mut row: Value) -> Value {
         row["stage"] = json!(self.gate);
-        row["model"] = json!(ctx.clef.model);
+        row["model"] = json!(model);
         row["fallback"] = json!(self.error.is_some());
         if let Some(error) = &self.error {
             row["error"] = json!(error);
         }
-        let logged = log::append(row, Some(&ctx.repo));
+        if let Some(input_tokens) = self.input_tokens {
+            row["input_tokens"] = json!(input_tokens);
+        }
+        row
+    }
+
+    /// Appends `row` (with `stage`, `model`, `fallback` and any fallback `error`) to the log,
+    /// then prints the report.
+    fn emit(self, ctx: &Ctx, row: Value) -> Result<Outcome, Outcome> {
+        let logged = log::append(self.log_row(ctx.clef.model, row), Some(&ctx.repo));
         let (code, mut out) = self.output();
         if let Err(e) = logged {
             out["log_error"] = json!(e.to_string());
@@ -247,5 +266,59 @@ mod tests {
         assert_eq!(issue_field(&[7]), json!(7));
         assert_eq!(issue_field(&[7, 9]), json!("7,9"));
         assert_eq!(issue_field(&[]), Value::Null);
+    }
+
+    fn report(input_tokens: Option<u64>, error: Option<&str>) -> Report {
+        Report {
+            gate: "tier",
+            stop: false,
+            decision: "confirm",
+            proposal: json!("full"),
+            answers: Value::Null,
+            error: error.map(str::to_string),
+            disagreement: Some(false),
+            input_tokens,
+            extra: json!({}),
+        }
+    }
+
+    #[test]
+    fn log_row_stamps_input_tokens_when_the_call_carried_usage() {
+        // Arrange / Act: a successful call with usage 147
+        let row = report(Some(147), None).log_row("clef-2", json!({"noul": 0.9}));
+
+        // Assert: an integer is stamped, the row shape is otherwise unchanged
+        assert_eq!(row["input_tokens"], json!(147));
+        assert!(row["input_tokens"].is_u64());
+        assert_eq!(row["stage"], json!("tier"));
+        assert_eq!(row["model"], json!("clef-2"));
+        assert_eq!(row["fallback"], json!(false));
+        assert_eq!(row.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn log_row_omits_input_tokens_on_fallback() {
+        // Arrange / Act: a fallback row (error present, usage None)
+        let row = report(None, Some("no token")).log_row("clef-2", json!({}));
+
+        // Assert: the key is absent, never null
+        assert!(row.get("input_tokens").is_none());
+        assert_eq!(row["fallback"], json!(true));
+        assert_eq!(row["error"], json!("no token"));
+    }
+
+    #[test]
+    fn input_tokens_of_rejects_null_and_non_numeric() {
+        // Arrange / Act / Assert: null usage and a non-numeric value extract as None
+        assert_eq!(
+            input_tokens_of(&json!({"usage": {"input_tokens": 147}})),
+            Some(147)
+        );
+        assert_eq!(input_tokens_of(&json!({"usage": Value::Null})), None);
+        assert_eq!(
+            input_tokens_of(&json!({"usage": {"input_tokens": "147"}})),
+            None
+        );
+        assert_eq!(input_tokens_of(&json!({})), None);
     }
 }
