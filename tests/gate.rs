@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command as Std;
@@ -277,7 +279,41 @@ fn premise(repo: &TempDir, logs: &TempDir, need: &str, now: &str) -> Command {
 }
 
 #[test]
-fn premise_fallback_lets_a_falsified_scout_stop() {
+fn a_falsified_scout_follows_the_work_left_noul() {
+    // Arrange: noul, exit, decision, verdict, fallback, logged `work_left`
+    let cases = [
+        (0.9, 0, "proceed", "diverges", false, json!(0.9)),
+        (0.5, 1, "recheck", "falsified", false, json!(0.5)),
+        (0.1, 1, "close", "falsified", false, json!(0.1)),
+        (1.5, 1, "recheck", "falsified", true, Value::Null),
+    ];
+
+    for (noul, exit, decision, verdict, fallback, work_left) in cases {
+        let (repo, logs) = repo();
+        let base = common::mock_api(&json!({"work_left": {"noul": noul}}));
+
+        // Act
+        let output = premise(&repo, &logs, "falsified", "ready")
+            .env("HWO_API_BASE", base)
+            .env("CLOUDFLARE_API_TOKEN", "test-token")
+            .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
+            .output()
+            .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(exit), "{noul}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["decision"], decision, "{noul}");
+        assert_eq!(report["verdict"], verdict, "{noul}");
+        assert_eq!(report["fallback"], fallback, "{noul}");
+        let rows = log_rows(&logs);
+        assert_eq!(rows[0]["work_left"], work_left, "{noul}");
+        assert_eq!(rows[0]["wording_version"], 5, "{noul}");
+    }
+}
+
+#[test]
+fn premise_fallback_rechecks_a_falsified_scout() {
     // Arrange
     let (repo, logs) = repo();
 
@@ -290,22 +326,55 @@ fn premise_fallback_lets_a_falsified_scout_stop() {
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["gate"], "premise");
-    assert_eq!(report["decision"], "stop");
+    assert_eq!(report["decision"], "recheck");
     assert_eq!(report["verdict"], "falsified");
     assert_eq!(report["fallback"], true);
     let rows = log_rows(&logs);
     assert_eq!(rows.len(), 1);
     for (key, value) in [
         ("stage", json!("premise")),
-        ("gate_decision", json!("stop")),
+        ("gate_decision", json!("recheck")),
         ("fallback", json!(true)),
         ("verdict", json!("falsified")),
-        ("consistent", Value::Null),
+        ("work_left", Value::Null),
         ("issue", json!(7)),
     ] {
         assert_eq!(rows[0][key], value, "{key}");
     }
     assert!(rows[0]["repo"].is_string());
+}
+
+#[test]
+fn a_blocked_scout_stops_without_a_request() {
+    // Arrange: a listener that would hold any connection in its backlog
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+
+    for need in ["sound", "falsified"] {
+        for credentials in [true, false] {
+            let (repo, logs) = repo();
+            let mut cmd = premise(&repo, &logs, need, "blocked");
+            cmd.env("HWO_API_BASE", &base);
+            if credentials {
+                cmd.env("CLOUDFLARE_API_TOKEN", "test-token")
+                    .env("CLOUDFLARE_ACCOUNT_ID", "test-account");
+            }
+
+            // Act
+            let output = cmd.output().unwrap();
+
+            // Assert
+            let case = format!("{need}, credentials {credentials}");
+            assert_eq!(output.status.code(), Some(1), "{case}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["decision"], "stop", "{case}");
+            assert_eq!(report["verdict"], "blocked", "{case}");
+            assert_eq!(report["fallback"], false, "{case}");
+        }
+    }
+    let refused = listener.accept().unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]
@@ -330,7 +399,7 @@ fn premise_fallback_proceeds_on_a_sound_scout() {
     assert_eq!(rows[0]["stage"], "premise");
     assert_eq!(rows[0]["verdict"], "sound");
     assert_eq!(rows[0]["gate_decision"], "proceed");
-    assert_eq!(rows[0]["consistent"], Value::Null);
+    assert_eq!(rows[0]["work_left"], Value::Null);
     assert_eq!(rows[0]["fallback"], false);
     assert!(rows[0]["wording_version"].is_u64());
 }
@@ -357,7 +426,7 @@ fn a_diverges_scout_skips_the_call_and_proceeds() {
     assert_eq!(rows[0]["stage"], "premise");
     assert_eq!(rows[0]["verdict"], "diverges");
     assert_eq!(rows[0]["gate_decision"], "proceed");
-    assert_eq!(rows[0]["consistent"], Value::Null);
+    assert_eq!(rows[0]["work_left"], Value::Null);
     assert_eq!(rows[0]["fallback"], false);
     assert!(rows[0]["wording_version"].is_u64());
 }

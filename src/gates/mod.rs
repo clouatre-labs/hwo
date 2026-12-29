@@ -191,7 +191,7 @@ fn issue_field(issues: &[u64]) -> Value {
 /// `disagreement` where the gate surfaces one (premise omits the key).
 struct Report {
     gate: &'static str,
-    /// A stop, rework or defect: exit 1.
+    /// Exit 1.
     stop: bool,
     decision: &'static str,
     proposal: Value,
