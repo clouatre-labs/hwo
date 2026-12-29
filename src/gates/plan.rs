@@ -39,19 +39,16 @@ pub struct Args {
     issues: Vec<u64>,
 }
 
-/// A fact passes iff `value` is non-empty AND (`source == "grounded"` OR
-/// (`source == "issue"` AND `value` appears verbatim in the issue text)).
+/// A fact passes iff `source` is `grounded` or `value` appears verbatim in the
+/// issue text; `facts` are entries `hwo handoff check` accepted.
 pub fn passes(fact: &Value, issue_text: &str) -> bool {
-    let value = fact["value"].as_str().unwrap_or("");
-    !value.is_empty()
-        && match fact["source"].as_str() {
-            Some("grounded") => true,
-            Some("issue") => issue_text.contains(value),
-            _ => false,
-        }
+    fact["source"] == "grounded"
+        || fact["value"]
+            .as_str()
+            .is_some_and(|v| issue_text.contains(v))
 }
 
-/// Mechanical proposal: `incomplete` with the failing or malformed facts;
+/// Mechanical proposal: `incomplete` with the failing facts;
 /// absent or empty `external_facts`, or all facts passing, is `complete`.
 pub fn propose(facts: &[Value], issue_text: &str) -> (&'static str, Vec<Value>) {
     let offending: Vec<Value> = facts
@@ -239,13 +236,10 @@ mod tests {
     }
 
     #[test]
-    fn unverbatim_empty_or_malformed_facts_are_offending() {
+    fn unverbatim_issue_facts_are_offending() {
         // Arrange
         let facts = [
             json!({"kind": "model", "value": "Zai-Coding", "source": "issue"}),
-            json!({"kind": "env_var", "value": "", "source": "grounded"}),
-            json!({"kind": "model", "value": "sonnet", "source": "scout"}),
-            json!("model:sonnet"),
             json!({"kind": "provider", "value": "zai-coding", "source": "issue"}),
         ];
 
@@ -254,7 +248,7 @@ mod tests {
 
         // Assert
         assert_eq!(proposal, "incomplete");
-        assert_eq!(offending, facts[..4]);
+        assert_eq!(offending, facts[..1]);
     }
 
     #[test]

@@ -94,6 +94,8 @@ Stages: `progress`, `scout`, `guard`, `plan`, `build`, `check`.
 | `hwo handoff check <stage>` | validates the file in place (agent wrote it directly); logs one decision row (§4) |
 | `hwo handoff schema <stage>` | prints the JSON Schema for delegate prompts: one description per field, the schema `write` and `check` validate against |
 
+A body that is not a JSON object is invalid at `top level`. Every `external_facts` entry of `02-plan.json`, in both tiers, is an object with `kind` (string), `value` (non-empty string) and `source` (`issue` when the value is word for word in the issue, else `grounded`).
+
 Validation is tolerant: required fields are type-checked by deserializing into the stage types the schema comes from, optional declared fields are type-checked when present, undeclared fields pass through unchecked; the `invalid` hint names the first failing field by full path (`premise.need.consumer: missing`; deserialization stops there, except the plan's full tier, which still lists every missing key at once, and a `fail` check's blank `retry_instructions`, which is always reported), the file for `check`, and the rerun command with `--session <id>`. Required fields are what consumers read, taken from `agents-shared/coder-*.md`, the skill's "Validation: check" lines and its `00-progress.json` schema, and `references/gates.md` (Plan file):
 
 | Stage | File | Required |

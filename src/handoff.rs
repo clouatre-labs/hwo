@@ -95,6 +95,7 @@ impl Stage {
 mod types {
     use schemars::JsonSchema;
     use serde::Deserialize;
+    use serde::de::IntoDeserializer;
     use serde_json::{Map, Value};
 
     #[derive(Default, JsonSchema, Deserialize)]
@@ -139,39 +140,44 @@ mod types {
         relay_ready: bool,
     }
 
-    /// Accepts only a plain string verdict: serde's externally tagged unit
-    /// variants otherwise admit null payloads like `{"falsified": null}`.
-    fn need_verdict<'de, D>(d: D) -> Result<NeedVerdict, D::Error>
+    // serde's externally tagged unit variants otherwise admit `{"falsified": null}`.
+    fn plain_string<'de, D, T>(d: D) -> Result<T, D::Error>
     where
         D: serde::Deserializer<'de>,
+        T: Deserialize<'de>,
     {
-        let s = String::deserialize(d)?;
-        match s.as_str() {
-            "sound" => Ok(NeedVerdict::Sound),
-            "diverges" => Ok(NeedVerdict::Diverges),
-            "falsified" => Ok(NeedVerdict::Falsified),
-            other => Err(serde::de::Error::unknown_variant(
-                other,
-                &["sound", "diverges", "falsified"],
-            )),
-        }
+        T::deserialize(String::deserialize(d)?.into_deserializer())
     }
 
-    /// Accepts only a plain string verdict: serde's externally tagged unit
-    /// variants otherwise admit null payloads like `{"blocked": null}`.
-    fn now_verdict<'de, D>(d: D) -> Result<NowVerdict, D::Error>
+    fn non_empty<'de, D>(d: D) -> Result<String, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let s = String::deserialize(d)?;
-        match s.as_str() {
-            "ready" => Ok(NowVerdict::Ready),
-            "blocked" => Ok(NowVerdict::Blocked),
-            other => Err(serde::de::Error::unknown_variant(
-                other,
-                &["ready", "blocked"],
-            )),
+        if s.is_empty() {
+            return Err(serde::de::Error::custom("empty string"));
         }
+        Ok(s)
+    }
+
+    #[derive(JsonSchema, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum FactSource {
+        Issue,
+        Grounded,
+    }
+
+    #[derive(JsonSchema, Deserialize)]
+    pub struct Fact {
+        /// What the fact is about.
+        kind: String,
+        /// The fact itself.
+        #[serde(deserialize_with = "non_empty")]
+        #[schemars(length(min = 1))]
+        value: String,
+        /// Is issue only when the value is word for word in the issue, else grounded.
+        #[serde(deserialize_with = "plain_string")]
+        source: FactSource,
     }
 
     #[derive(JsonSchema, Deserialize)]
@@ -192,7 +198,7 @@ mod types {
     #[derive(JsonSchema, Deserialize)]
     pub struct Need {
         /// Verdict on the need.
-        #[serde(deserialize_with = "need_verdict")]
+        #[serde(deserialize_with = "plain_string")]
         verdict: NeedVerdict,
         /// One-sentence outcome, distinct from the issue's mechanism.
         outcome: String,
@@ -205,7 +211,7 @@ mod types {
     #[derive(JsonSchema, Deserialize)]
     pub struct Now {
         /// Blocked only when something outside this change must land first; a gap this change can fill is ready.
-        #[serde(deserialize_with = "now_verdict")]
+        #[serde(deserialize_with = "plain_string")]
         verdict: NowVerdict,
         /// Repo facts the issue assumes, each marked verified or unverified.
         preconditions: Vec<String>,
@@ -348,7 +354,7 @@ mod types {
         risks: Vec<String>,
         /// External facts with kind, value and source.
         #[serde(default)]
-        external_facts: Vec<Value>,
+        external_facts: Vec<Fact>,
         /// Language, test command, linter and formatter.
         #[serde(default)]
         tooling: Map<String, Value>,
@@ -494,8 +500,9 @@ fn strip(schema: &mut Value) {
     }
 }
 
-/// Validate a handoff body by deserializing it into the stage's type; returns it
-/// with a check verdict normalized, or the failing field as a `(path, reason)` pair,
+/// Validate a handoff body, which must be a JSON object, by deserializing it into
+/// the stage's type; returns it with a check verdict normalized, or the failing field
+/// as a `(path, reason)` pair (for `plan`, a non-object `external_facts` entry first),
 /// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the full tier, and
 /// (for a `fail` check) a blank `retry_instructions`.
 pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, String)>> {
@@ -503,8 +510,14 @@ pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, Strin
     if stage == Stage::Check {
         normalize_verdict(&mut value);
     }
-    let mut errors: Vec<(String, String)> =
-        deserialize_stage(stage, &value).err().into_iter().collect();
+    // serde reads a struct from a sequence, so objects are checked first.
+    if !value.is_object() {
+        return Err(vec![("top level".to_string(), NOT_OBJECT.to_string())]);
+    }
+    let mut errors: Vec<(String, String)> = non_object_fact(stage, &value)
+        .or_else(|| deserialize_stage(stage, &value).err())
+        .into_iter()
+        .collect();
     if stage == Stage::Plan {
         errors.extend(missing_plan_keys(&value));
     }
@@ -516,6 +529,15 @@ pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, Strin
     } else {
         Err(errors)
     }
+}
+
+const NOT_OBJECT: &str = "expected a JSON object";
+
+/// The first plan `external_facts` entry that is not an object.
+fn non_object_fact(stage: Stage, value: &Value) -> Option<(String, String)> {
+    let facts = value["external_facts"].as_array()?;
+    let i = facts.iter().position(|f| !f.is_object())?;
+    (stage == Stage::Plan).then(|| (format!("external_facts[{i}]"), NOT_OBJECT.to_string()))
 }
 
 /// Deserialize `value` into `stage`'s type, discarding it: only the first failing
@@ -567,18 +589,14 @@ fn path_error(err: serde_path_to_error::Error<serde_json::Error>) -> (String, St
 }
 
 /// Every `PLAN_FULL_KEYS` entry absent from `value`, when `complexity` is `full`;
-/// empty for the simple tier or a non-object body (the generic
-/// deserialize error already covers that).
+/// empty for the simple tier.
 fn missing_plan_keys(value: &Value) -> Vec<(String, String)> {
-    let Some(object) = value.as_object() else {
-        return Vec::new();
-    };
-    if object.get("complexity").and_then(Value::as_str) != Some("full") {
+    if value.get("complexity").and_then(Value::as_str) != Some("full") {
         return Vec::new();
     }
     PLAN_FULL_KEYS
         .iter()
-        .filter(|key| !object.contains_key(**key))
+        .filter(|key| value.get(**key).is_none())
         .map(|key| (key.to_string(), "missing".to_string()))
         .collect()
 }
@@ -1039,14 +1057,81 @@ mod tests {
 
     #[test]
     fn non_object_body_is_invalid() {
-        // Arrange / Act
-        let err = join_errors(&validate(Stage::Progress, &json!(1)).unwrap_err());
+        for (stage, body) in [
+            (Stage::Progress, json!(1)),
+            (Stage::Build, json!(["1", "summary", ["f"], [1, 0, 0]])),
+        ] {
+            // Act
+            let err = join_errors(&validate(stage, &body).unwrap_err());
+
+            // Assert
+            assert_eq!(err, "top level: expected a JSON object");
+        }
+    }
+
+    #[test]
+    fn a_bad_external_fact_names_its_entry() {
+        // Arrange
+        let cases = [
+            (
+                json!({"kind": "api", "value": "", "source": "issue"}),
+                "external_facts[0].value: empty string",
+            ),
+            (
+                json!({"kind": "api", "value": "x", "source": "docs"}),
+                "external_facts[0].source: unknown variant `docs`",
+            ),
+            (
+                json!({"kind": "api", "value": "x", "source": {"issue": null}}),
+                "external_facts[0].source: invalid type: map",
+            ),
+            (json!("str"), "external_facts[0]: expected a JSON object"),
+            (
+                json!(["api", "x", "issue"]),
+                "external_facts[0]: expected a JSON object",
+            ),
+        ];
+        for (fact, expected) in cases {
+            let mut input = minimal(Stage::Plan);
+            input["external_facts"] = json!([fact]);
+
+            // Act
+            let err = join_errors(&validate(Stage::Plan, &input).unwrap_err());
+
+            // Assert
+            assert!(err.starts_with(expected), "{fact}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_fact_of_any_kind_with_undeclared_fields_passes() {
+        // Arrange
+        let mut input = minimal(Stage::Plan);
+        input["external_facts"] =
+            json!([{"kind": "anything", "value": "x", "source": "grounded", "extra": 1}]);
+
+        // Act
+        let out = validate(Stage::Plan, &input);
 
         // Assert
-        assert_eq!(
-            err,
-            "top level: invalid type: integer `1`, expected struct Progress"
-        );
+        assert_eq!(out, Ok(input));
+    }
+
+    #[test]
+    fn a_non_object_fact_keeps_the_missing_full_keys() {
+        // Arrange
+        let mut input = minimal(Stage::Plan);
+        input["complexity"] = json!("full");
+        input["external_facts"] = json!(["str"]);
+
+        // Act
+        let err = join_errors(&validate(Stage::Plan, &input).unwrap_err());
+
+        // Assert
+        assert!(err.starts_with("external_facts[0]: "), "{err}");
+        for key in PLAN_FULL_KEYS.iter().filter(|k| **k != "external_facts") {
+            assert!(err.contains(&format!("{key}: missing")), "{key}: {err}");
+        }
     }
 
     #[test]
@@ -1363,5 +1448,12 @@ mod tests {
         );
         assert_eq!(plan["if"]["required"], json!(["complexity"]));
         assert_eq!(plan["then"]["required"], json!(PLAN_FULL_KEYS));
+        let fact = &plan["$defs"]["Fact"];
+        assert_eq!(fact["required"], json!(["kind", "value", "source"]));
+        assert_eq!(fact["properties"]["value"]["minLength"], 1);
+        assert_eq!(
+            plan["$defs"]["FactSource"]["enum"],
+            json!(["issue", "grounded"])
+        );
     }
 }
