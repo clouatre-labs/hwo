@@ -1,0 +1,95 @@
+# Build the release binaries and attest their provenance. A reusable workflow
+# isolates the build and its signing identity from the caller: SLSA v1.0 Build
+# Level 3, as in aptu and aptu-coder.
+# https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/increase-security-rating
+name: Build and Attest
+
+on:
+  workflow_call:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+      id-token: write # Sigstore signing identity
+      attestations: write # SLSA build provenance
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Runner policy: public-repo linux jobs on ubuntu-26.04-arm
+          # (REPO-STANDARDS); aarch64-apple-darwin needs a hosted macOS arm64
+          # runner — macos-14 is retired (unsupported-config annotation on
+          # run 49926262084). macos-15 is the next retirement candidate
+          # (GitHub keeps two current macOS images), so use macos-26 (arm64
+          # by default, GA since 2026-02-26; aptu-app precedent). The Rust
+          # target (macOS 11.0) does not depend on the build image.
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-26.04-arm' || 'oci-arm' }}
+          - target: aarch64-apple-darwin
+            runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      # rust-toolchain.toml pins a named toolchain; add the target to it.
+      - name: Add target to pinned toolchain
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup target add "$TARGET"
+
+      # Cross-linking: the arm runner lacks an x86_64 linker for the
+      # x86_64-unknown-linux-gnu target; install the GNU cross toolchain.
+      - name: Install x86_64 cross linker
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && 'x86_64-linux-gnu-gcc' || '' }}
+
+      - name: Package binary with SHA256SUMS
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          DIST="dist/hwo-${TARGET}"
+          mkdir -p "$DIST"
+          cp "target/${TARGET}/release/hwo" "$DIST/hwo"
+          # BSD/macOS and GNU coreutils differ; use portable `shasum -a 256`.
+          (cd "$DIST" && shasum -a 256 hwo > SHA256SUMS)
+          tar -czf "dist/hwo-${VERSION#v}-${TARGET}.tar.gz" -C dist "hwo-${TARGET}"
+          rm -rf "$DIST"
+          sha_out=$(shasum -a 256 "dist/hwo-${VERSION#v}-${TARGET}.tar.gz" | cut -d' ' -f1)
+          echo "${sha_out}  hwo-${VERSION#v}-${TARGET}.tar.gz" > "dist/hwo-${VERSION#v}-${TARGET}.tar.gz.sha256"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

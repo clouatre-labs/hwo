@@ -11,6 +11,7 @@ This file lists only this repo's specific artifacts, decisions, and checklist.
 |---|---|---|
 | `.github/workflows/ci.yml` | Required check `CI Result`; calls golden `lint-commits` and `security-lint`; add language jobs here and to `ci-result`'s `needs` | golden callers |
 | `.github/workflows/release.yml` | Release pipeline on `vX.Y.Z` tags (`AGENTS.md`, Releases) | repo |
+| `.github/workflows/build-and-attest.yml` | Reusable build and provenance, called by `release.yml` (SLSA Build Level 3) | repo |
 | `deny.toml`, `rust-toolchain.toml` | cargo-deny policy (run by golden `security-lint`); pinned Rust toolchain | repo |
 | `.github/actionlint.yaml` | Declares `oci-arm` to `actionlint` | repo |
 | `.github/CODEOWNERS` | `@clouatre-labs/maintainers` on all paths; `@clouatre-labs/security-reviewers` on `.github/workflows/` | org standard |
