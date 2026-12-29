@@ -2,10 +2,6 @@
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
 //! Clef client: request, retry, redaction (SPEC §5).
-//!
-//! Body normalizations and hint texts are ported from
-//! `decisions-judge-mcp/schema.mjs`; request and retry behavior from
-//! `decisions-judge-mcp/providers/clef.mjs`.
 
 mod client;
 mod images;
@@ -41,7 +37,7 @@ Questions: a map of name to {type, instructions, criteria}. No other fields.\n\
   choice  pick one; criteria required: {option: description}, 2 to 255 options\n\
   score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first\n\
           not supported with --image\n\n\
-Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\"},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}},\"impact\":{\"type\":\"score\",\"instructions\":\"How severe is the impact?\",\"criteria\":[\"minor\",\"major\"]}}}' | hwo judge -"
+Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\",\"criteria\":{\"true\":\"a case that worked now fails, such as an off-by-one index\",\"false\":\"behavior is as intended, such as a renamed variable\"}},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}},\"impact\":{\"type\":\"score\",\"instructions\":\"How severe is the impact?\",\"criteria\":[\"minor\",\"major\"]}}}' | hwo judge -"
 )]
 pub struct JudgeArgs {
     /// Body `{state, questions}` as a JSON file, or `-` for stdin (default)

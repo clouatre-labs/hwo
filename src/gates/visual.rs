@@ -3,8 +3,7 @@
 
 //! `hwo gate visual` (SPEC §5).
 //!
-//! Wording, threshold and fallback are ported from the coder skill:
-//! `references/gates.md` (Visual gate). One Clef request per screenshot.
+//! One Clef request per screenshot.
 
 use serde_json::{Map, Value, json};
 

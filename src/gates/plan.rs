@@ -14,15 +14,10 @@ use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 2;
-/// Minimum signed margin `p(complete) - p(incomplete)` for a soften. Issue-
-/// pinned conservative round number; a live clef-2 probe on real criteria
-/// shows wide margins (0.7643) and no recorded distributions refine it. The
-/// nearest recorded kin is a cross-image choice margin distribution (150
-/// nine-way margins, min 0.018 / median 0.9686 / p90 0.9892, bimodal; see
-/// SPEC section 8) with different semantics (choice argmax gap, not signed
-/// noul difference), so it does not calibrate this value.
+/// Minimum signed margin `p(complete) - p(incomplete)` for a soften. 0.10 is a
+/// conservative round number, not calibrated.
 const MARGIN: f64 = 0.10;
-/// The plan gate's question, verbatim from the skill's `x-gate-rules`.
+/// The plan gate's question.
 const QUESTION: &str = "Is every externally-observable fact in this plan either verbatim in the issue text or explicitly marked as a grounded decision?";
 const CHOICE: &str = "Which way does the evidence go?";
 /// `criteria` for the `facts_traceable` noul.

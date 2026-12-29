@@ -7,4 +7,4 @@ Next, within SPEC §2 scope (no daemon, no MCP server, no database; network limi
 - Shrink the residual judge shape-error class: ad-hoc `judge` bodies stay LLM-authored, so shape normalizations keep repairing and logging them (SPEC §1).
 - Extend the gate set toward more coder decision points, reusing the fixed-template and tested-rule pattern.
 
-Work is tracked as issues and milestones; SPEC §8 records resolved open items with their probes.
+Work is tracked as issues and milestones; SPEC §7 records resolved open items with their probes.
