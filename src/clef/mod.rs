@@ -34,8 +34,8 @@ const MAX_QUESTIONS: usize = 64;
 
 #[derive(clap::Args)]
 #[command(
-    after_help = "clef-2 is sensitive to image order and picks a wrong image when no abstention option exists: \
-add a \"none\" option to any choice across images.\n\n\
+    after_help = "Third-party reports describe clef-2 as order-sensitive across images; \
+add a \"none\" option to any choice across images as a precaution.\n\n\
 Questions: a map of name to {type, instructions, criteria}. No other fields.\n\
   noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}\n\
   choice  pick one; criteria required: {option: description}, 2 to 255 options\n\
