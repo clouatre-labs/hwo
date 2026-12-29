@@ -21,6 +21,9 @@ ureq = { version = "3.6", features = ["json"] }
 [lints.cargo]
 unused_dependencies = "warn"
 
+[lints.clippy]
+too_many_lines = "warn"
+
 [package.metadata.binstall]
 pkg-fmt = "tgz"
 pkg-url = "{ repo }/releases/download/v{ version }/hwo-{ version }-{ target }{ archive-suffix }"
