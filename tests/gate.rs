@@ -168,6 +168,7 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
         assert!(rows[0].get(key).is_some(), "missing {key}");
     }
     assert_eq!(rows[0]["stage"], "tier");
+    assert_eq!(rows[0]["session"], ID);
     assert_eq!(rows[0]["issue"], 7);
     assert_eq!(rows[0]["files"], 1);
     assert_eq!(rows[0]["lines"], 40);
@@ -333,6 +334,7 @@ fn premise_fallback_rechecks_a_falsified_scout() {
     assert_eq!(rows.len(), 1);
     for (key, value) in [
         ("stage", json!("premise")),
+        ("session", json!(ID)),
         ("gate_decision", json!("recheck")),
         ("fallback", json!(true)),
         ("verdict", json!("falsified")),

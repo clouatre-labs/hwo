@@ -89,6 +89,7 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
         assert!(rows[0].get(key).is_some(), "missing {key}");
     }
     assert_eq!(rows[0]["stage"], "visual");
+    assert_eq!(rows[0]["session"], ID);
     assert_eq!(rows[0]["gate_decision"], "skip");
     assert_eq!(rows[0]["issue"], 11);
 }

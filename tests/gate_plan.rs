@@ -7,14 +7,22 @@ use std::fs;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use common::{ID, gate, gate_with_mock, repo};
 
+fn first_row(logs: &TempDir) -> Value {
+    let file = fs::read_dir(logs.path()).unwrap().next().unwrap().unwrap();
+    let text = fs::read_to_string(file.path()).unwrap();
+    serde_json::from_str(text.lines().next().unwrap()).unwrap()
+}
+
 #[test]
 fn fallback_on_an_incomplete_plan_reworks_and_logs_one_coder_row() {
-    // Arrange
+    // Arrange: one offending fact and one passing fact
     let fact = json!({"kind": "model", "value": "sonnet", "source": "issue"});
-    let (repo, logs) = repo(json!([fact]));
+    let passing = json!({"kind": "provider", "value": "zai-coding", "source": "issue"});
+    let (repo, logs) = repo(json!([fact, passing]));
 
     // Act
     let (code, report, rows) = gate(&repo, &logs);
@@ -28,9 +36,9 @@ fn fallback_on_an_incomplete_plan_reworks_and_logs_one_coder_row() {
     for key in [
         "stage",
         "proposal",
-        "field_list",
         "judge_answer",
         "noul",
+        "margin",
         "fallback",
         "gate_decision",
         "repo",
@@ -40,7 +48,14 @@ fn fallback_on_an_incomplete_plan_reworks_and_logs_one_coder_row() {
     }
     assert_eq!(rows[0]["stage"], "plan_completeness");
     assert_eq!(rows[0]["judge_answer"], Value::Null);
-    assert_eq!(rows[0]["field_list"], json!(["model:sonnet"]));
+    assert_eq!(rows[0]["session"], ID);
+    assert_eq!(rows[0]["facts"], 2);
+    assert_eq!(rows[0]["offending"], 1);
+    let row = rows[0].to_string();
+    assert!(
+        !row.contains("sonnet") && !row.contains("zai-coding"),
+        "{row}"
+    );
 }
 
 #[test]
@@ -61,16 +76,9 @@ fn a_judge_answered_row_carries_margin_and_a_low_margin_still_reworks() {
     assert_eq!(report["disagreement"], false);
     let margin = report["margin"].as_f64().unwrap();
     assert!((margin - 0.09).abs() < 1e-9);
-    let file = fs::read_dir(logs.path()).unwrap().next().unwrap().unwrap();
-    let row: Value = serde_json::from_str(
-        fs::read_to_string(file.path())
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap();
+    let row = first_row(&logs);
     assert_eq!(row["judge_answer"], "complete");
+    assert_eq!(row["margin"], report["margin"]);
 }
 
 #[test]
@@ -88,6 +96,7 @@ fn a_missing_probabilities_row_reports_a_null_margin_and_reworks() {
     assert_eq!(code, Some(1));
     assert_eq!(report["decision"], "rework");
     assert_eq!(report["margin"], Value::Null);
+    assert_eq!(first_row(&logs).get("margin"), Some(&Value::Null));
 }
 
 #[test]
@@ -112,6 +121,7 @@ fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
     assert_eq!(rows[0]["proposal"], "complete");
     assert_eq!(rows[0]["gate_decision"], "proceed");
     assert_eq!(rows[0]["judge_answer"], Value::Null);
+    assert_eq!(rows[0].get("margin"), Some(&Value::Null));
     assert_eq!(rows[0]["fallback"], false);
     assert!(rows[0]["wording_version"].is_u64());
 }
@@ -127,7 +137,8 @@ fn a_plan_without_external_facts_proceeds() {
     // Assert
     assert_eq!(code, Some(0));
     assert_eq!(report["decision"], "proceed");
-    assert_eq!(rows[0]["field_list"], json!([]));
+    assert_eq!(rows[0]["facts"], 0);
+    assert_eq!(rows[0]["offending"], 0);
 }
 
 #[test]
