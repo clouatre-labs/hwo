@@ -12,8 +12,8 @@ use super::{MAX_QUESTIONS, Outcome, invalid};
 pub(super) const MAP_HINT: &str =
     r#"expected a map of named question specs; use {name: {type: "noul", instructions: "..."}}"#;
 
-/// Validate `{state, questions}` and apply the decisions-judge shape
-/// normalizations; returns the request object and the applied ones.
+/// Validate `{state, questions}` and apply the shape normalizations; returns
+/// the request object and the applied ones.
 pub(super) fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<String>), Outcome> {
     let Value::Object(mut body) = body else {
         return Err(invalid(
@@ -172,8 +172,8 @@ fn normalize_questions(
     Ok((out, normalized))
 }
 
-/// Port of `normalizeSpec`: drop null criteria, rewrite noul `{yes, no}` to
-/// `{true, false}`, infer a missing type from the criteria shape.
+/// Drop null criteria, rewrite noul `{yes, no}` to `{true, false}`, infer a
+/// missing type from the criteria shape.
 fn normalize_spec(name: &str, spec: Value, normalized: &mut Vec<String>) -> Value {
     let Value::Object(mut spec) = spec else {
         return spec;

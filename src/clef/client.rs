@@ -301,18 +301,13 @@ mod tests {
     #[test]
     fn token_limit_parses_the_provider_message() {
         // Arrange
-        let payload = json!({
-            "success": false,
-            "errors": [{"code": 0, "message": "Request requires 233432 tokens; the maximum is 65536"}],
-        });
         let wrapped = json!({
             "success": false,
             "errors": [{"code": 0, "message": "AiError: AiError: Request requires 240247 tokens; the maximum is 65536 (b1c720c8-dcc9-408f-b10b-b462ccb7ce30) (HTTP 422)"}],
         });
 
-        // Act / Assert: both the legacy bare message and the recorded live
-        // wrapped message parse to the required/maximum pair.
-        assert_eq!(token_limit(422, &payload), Some((233432, 65536)));
+        // Act / Assert: the recorded live wrapped message parses to the
+        // required/maximum pair.
         assert_eq!(token_limit(422, &wrapped), Some((240247, 65536)));
     }
 

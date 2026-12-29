@@ -4,7 +4,7 @@ Status: accepted and implemented. Replaces `decisions-judge-mcp` in the coder sk
 
 ## 1. Why
 
-Measured over 2,850 `decisions-judge` calls (2026-10 to 2026-12) in pi session logs and Claude Code transcripts, from the snapshot `docs/metrics/2026-12-20-baseline.json`; method and rerun command in [docs/metrics](metrics/README.md):
+Measured over 2,850 `decisions-judge` calls (2026-10 to 2026-12) in pi session logs and Claude Code transcripts, from the snapshot `docs/metrics/2026-12-20-baseline.json`; method in [docs/metrics](metrics/README.md):
 
 | Outcome | Calls | Share |
 |---|---|---|
@@ -32,7 +32,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 ## 3. LLM-facing conventions
 
-- Shape: `hwo <noun> <verb>`; nouns `session`, `handoff`, `gate`, `judge`.
+- Shape: `session` and `handoff` take a verb (`hwo <noun> <verb>`), `gate` takes the name of the decision (`hwo gate <name>`), `judge` is a single action.
 - stdout: exactly one compact JSON object per command, nothing else (`--help` and `--version` print text).
 - stderr on error: one JSON object `{"error": "...", "hint": "<the exact fix>"}`; hints name the corrected command or field.
 - Exit codes:
@@ -127,7 +127,7 @@ Templates and thresholds are Rust constants, versioned by `WORDING_VERSION` (log
 
 `hwo judge [<file>|-] [--model clef|clef-2|clef-flash] [--image <path>]... [--timeout <s>]`
 
-- Input body `{state, questions}`; the shape normalizations and fix hints from `decisions-judge-mcp/schema.mjs` are ported. Each applied normalization is listed in `normalized` (output and log), so the malformed-call metric stays measurable.
+- Input body `{state, questions}`; shape normalizations repair it, and each rejection carries a fix hint. Each applied normalization is listed in `normalized` (output and log), so the malformed-call metric stays measurable.
 - Images are positional, matching the API's `images[]` array: questions refer to "image 1", "image 2" in `--image` order. No name map, which removes the "images map" error class.
 - Prints `{answers, model, usage, normalized}` (exit 0) or `{fallback: true, error}` (exit 3), plus `log_error` when the log append fails.
 - Exit 2: a body over 256 KiB, more than 64 questions (Cloudflare's per-request cap), a `score` question with images, a question spec with any of its faults (every fault of every question is named in one hint), or a provider token-limit error (HTTP 422; matched against the raw `Request requires N tokens; the maximum is M` form, which remains a substring of the live wrapped message), which exits 2 with a hint naming N, M and telling the caller to shorten `state`; any other provider error stays a fallback (exit 3, `fallback: true`).
@@ -148,7 +148,7 @@ Templates and thresholds are Rust constants, versioned by `WORDING_VERSION` (log
 
   Byte limits only; the megapixel limit and the documented 13 MiB body limit are left to the API (decisions-judge-mcp verified in 2026-12 that Cloudflare accepts larger bodies). `gate visual` sends one image per request: no positional references, no batching, only the per-image limits apply. Third-party reports describe clef-2 as order-sensitive across images (reversing five identical screenshots changed the picked image; no vendor-doc basis), so `judge --help` tells authors to add a `none` option to any choice across images as a precaution; the 2026-12-29 ablation counter-run (9-option cross-image choice, no none option) produced no wrong-image picks, with mirror-orientation stability 0.98.
 - Token and account id redacted from every error string.
-- Oversized token-limit and state-size failures are HTTP 422, not silent truncation: text-only oversized states return HTTP 422 rather than being truncated (probed 2026-12-29 in this repo: a 240,247-token digit state on clef-2 against its 65,536 max; theopenco/llmgateway#5763, 2026-12-24, string and object states). The model pages' truncation claim applies to media versus remaining space, not text-only oversized states.
+- Oversized text: the clef-2 page says "Long text state is truncated to fit the model's token limit", but the observed behavior is HTTP 422 on oversized text (probed 2026-12-29 in this repo: a 240,247-token digit state on clef-2 against its 65,536 max; theopenco/llmgateway#5763, 2026-12-24, string and object states).
 - Model facts (hosted context, distinct from self-hosted weights claims): clef-2 has a 65,536-token context at $0.24/M input (Qwen4-35B-A3B backbone, 32 images max); clef-flash has a 24,576-token hosted context at $0.038/M input (2026-10-09 Cloudflare changelog).
 - clef-omni (`@cf/cloudflare/clef-omni`, 2026-10-09; 30B-A3B MoE, 64K context, $0.15/M input, zero data retention, adds `audio[]` max 4 / 300 s / 8 MiB and `videos[]` max 2 / 60 s / 16 MiB at 2 fps; leads intent classification, trails clef on reasoning and workflow evals) is excluded from MODELS for now: no audio/video need in current coding pipelines and weaker reasoning (KISS). The 2026-12-29 tick-triage ablation corroborates on the identical image-choice request shape over REST: omni cleared 4/75 vs clef-2's 30/75. Revisit when a coder pipeline needs audio or video evidence judged.
 - Token-limit errors arrive wrapped (probed 2026-12-29, hwo judge on clef-2 with a 240,349-byte body): HTTP 422 with message `AiError: AiError: Request requires N tokens; the maximum is M (<uuid>)`. hwo's parser matches the raw `Request requires N tokens; the maximum is M` substring inside the wrapped message (parser fix merged as PR #175, 2026-12-29).
@@ -195,16 +195,7 @@ Toolchain: pinned in `rust-toolchain.toml`, edition 2024; CI as furet (`clippy -
 
 Release profile (`Cargo.toml`): `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`; panic strategy stays `unwind` so a panic keeps the Rust exit code 101 that §3 owns and destructors run. Rationale, measured 2026-12-21 (hyperfine, macOS arm64, builds differing only in opt-level, all with fat LTO + one codegen unit + stripped symbols): shipped tar.gz archive 2.5 to 1.4 MB (-44%; the raw binary is 6.1 to 2.9 MB, most of the stock size is compressed away by gzip); on the JSON hot path (`handoff validate` over a 1.5 MB plan) `3` was 16.7 ms against `"s"`'s 17.5 ms and startup (`--version`, `session list`) was within noise, so the 1.4 MB of raw size that `3` costs buys under 2 ms on any shipped command. `"z"` (2.4 MB raw) ties `"s"` here but suppresses loop vectorization and inlining, a measured 10-35% regression risk on serde-heavy paths elsewhere; `panic = "abort"` was rejected on exit-code semantics, not size.
 
-## 7. Migration
-
-1. **hwo v0.1:** `session`, `handoff`, `judge`, `gate tier`. Then the coder skill PR: setup block, handoff validation and the tier gate call hwo.
-2. **hwo v0.2:** `gate premise|plan|visual|citation` (`citation` was later removed, #162). Then a skill PR that deletes `gates.md` payloads and `x-gate-rules`.
-3. **Consumers:** `extensions/coder-relay` and `scripts/pi-coder-stats.py` read the new session dir; `coder-stats.sh` and `figures/` read the new log path; copy the old `coder-log/<host>.jsonl` into the new log once.
-4. **Decommission:** remove the `decisions-judge` MCP entry from client configs in dotfiles, `npm deprecate decisions-judge-mcp`, archive the repo.
-
-Validation of the cut-over: rerun the pi-log failure count above on sessions after step 1; target near 0% malformed calls.
-
-## 8. Open items
+## 7. Open items
 
 - Resolved 2026-12-19: clef-2 resolves "image N" references by `images[]` order. Probe: two solid 64x64 PNGs (red, blue), one choice question per image with a `none` option, sent through `hwo judge --image` in both orders; each answer matched its position with p >= 0.996.
-- Resolved 2026-12-29: first recorded margin distribution for a cross-image choice question, from the tick-triage-exhibit tilemargin run (source `tuning/methods/tilemargin/report.json`): 150 nine-way choice margins (top option minus runner-up probability) are sharply bimodal, min 0.018, median 0.9686, p90 0.9892; 4/150 fall below the plan gate's `MARGIN` (0.10) and 30/150 below the recorded 0.7643 noul probe margin. Margin semantics differ (choice argmax gap vs signed `p(complete) - p(incomplete)` noul difference), so this does not calibrate `MARGIN`; it is the nearest recorded kin and evidence that choice-question margins are flag-grade, not graded signal, which supports the gate's threshold design.
+- Resolved 2026-12-29: first recorded margin distribution for a cross-image choice question, from the tick-triage-exhibit tilemargin run (source `tuning/methods/tilemargin/report.json`): 150 nine-way choice margins (top option minus runner-up probability) are sharply bimodal, min 0.018, median 0.9686, p90 0.9892; 4/150 fall below 0.10 and 30/150 below 0.7643.

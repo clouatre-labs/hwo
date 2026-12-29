@@ -4,8 +4,7 @@
 //! Decision log: jsonl append (SPEC §4).
 //!
 //! Field names match the coder skill's log (`stage`, `timestamp`, `issue`,
-//! `gate_decision`, `fallback`, ...) for `scripts/coder-stats.sh`; tier rows
-//! now carry `full` and `noul`, which its tier matrix does not count.
+//! `gate_decision`, `fallback`, ...) for `scripts/coder-stats.sh`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

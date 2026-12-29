@@ -2,7 +2,7 @@
 
 ## Project overview
 
-hwo is a single Rust binary (crate `hwo`, no lib) that coding agents (the coder skill) call to run sessions on git worktrees, write and validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. `docs/SPEC.md` owns the design and frozen conventions; its §6 maps `src/`. Gate logic lives in `src/gates/`, one file per gate plus shared plumbing in `mod.rs`.
+hwo is a single Rust binary (crate `hwo`, no lib) that coding agents (the coder skill) call to run sessions on git worktrees, validate JSON handoffs, and call Clef decision gates on Cloudflare Workers AI. No async, no daemon, no database. `docs/SPEC.md` owns the design and frozen conventions; its §6 maps `src/`. Gate logic lives in `src/gates/`, one file per gate plus shared plumbing in `mod.rs`.
 
 ## Stack & Commands
 
