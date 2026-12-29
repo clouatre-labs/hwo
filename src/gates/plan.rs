@@ -3,8 +3,8 @@
 
 //! `hwo gate plan` (SPEC §5).
 //!
-//! Fact rule, question wording, stop rules and fallback are ported from the coder skill: `references/gates.md` (Plan-completeness gate)
-//! and `premise-gate.schema.json` `x-gate-rules.plan_completeness`.
+//! Fact rule, question wording, stop rules and fallback come from the coder
+//! skill; hwo is their single source.
 
 use serde_json::{Value, json};
 
@@ -14,8 +14,6 @@ use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 1;
-/// `x-gate-rules.plan_completeness.disagreement_threshold`.
-const DISAGREEMENT_THRESHOLD: f64 = 0.3;
 /// `x-gate-rules.plan_completeness.question`, verbatim.
 const QUESTION: &str = "Is every externally-observable fact in this plan either verbatim in the issue text or explicitly marked as a grounded decision?";
 const CHOICE: &str = "Which way does the evidence go?";
@@ -107,14 +105,10 @@ pub fn decide(proposal: &str, answer: Option<&Answer>) -> &'static str {
     }
 }
 
-/// Surfaced at presentation: noul <= 0.3 on mechanical `complete`, or a
-/// mechanical `incomplete` softened by the judge.
-pub fn disagreement(proposal: &str, answer: Option<&Answer>) -> bool {
-    match (proposal, answer) {
-        ("complete", Some(a)) => a.noul.is_some_and(|n| n <= DISAGREEMENT_THRESHOLD),
-        (_, Some(a)) => a.choice == "complete",
-        _ => false,
-    }
+/// Surfaced at presentation: a mechanical `incomplete` softened by the judge,
+/// which is asked only on `incomplete`.
+pub fn disagreement(answer: Option<&Answer>) -> bool {
+    answer.is_some_and(|a| a.choice == "complete")
 }
 
 /// `external_facts` as `kind:value` pairs.
@@ -162,7 +156,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         proposal: json!(proposal),
         answers,
         error,
-        disagreement: Some(disagreement(proposal, answer.as_ref())),
+        disagreement: Some(disagreement(answer.as_ref())),
         extra: json!({
             "offending_facts": offending,
         }),
@@ -237,25 +231,14 @@ mod tests {
         // Arrange / Act / Assert
         assert_eq!(decide("complete", None), "proceed");
         assert_eq!(decide("incomplete", None), "rework");
-        assert!(!disagreement("incomplete", None));
+        assert!(!disagreement(None));
     }
 
     #[test]
-    fn disagreement_follows_the_threshold_and_soften_rules() {
+    fn disagreement_flags_a_softened_incomplete() {
         // Arrange / Act / Assert
-        assert!(disagreement(
-            "complete",
-            Some(&answer("complete", Some(0.3)))
-        ));
-        assert!(!disagreement(
-            "complete",
-            Some(&answer("complete", Some(0.31)))
-        ));
-        assert!(disagreement("incomplete", Some(&answer("complete", None))));
-        assert!(!disagreement(
-            "incomplete",
-            Some(&answer("incomplete", None))
-        ));
+        assert!(disagreement(Some(&answer("complete", None))));
+        assert!(!disagreement(Some(&answer("incomplete", None))));
     }
 
     #[test]
