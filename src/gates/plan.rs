@@ -14,6 +14,10 @@ use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 1;
+/// Minimum signed margin `p(complete) - p(incomplete)` for a soften. Issue-
+/// pinned conservative round number; a live clef-2 probe on real criteria
+/// shows wide margins (0.7643) and no recorded distributions refine it.
+const MARGIN: f64 = 0.10;
 /// `x-gate-rules.plan_completeness.question`, verbatim.
 const QUESTION: &str = "Is every externally-observable fact in this plan either verbatim in the issue text or explicitly marked as a grounded decision?";
 const CHOICE: &str = "Which way does the evidence go?";
@@ -78,37 +82,55 @@ pub fn questions(issue_text: &str, facts: &[Value], proposal: &str) -> Value {
 pub struct Answer {
     choice: &'static str,
     noul: Option<f64>,
+    margin: Option<f64>,
 }
 
 impl Answer {
-    /// `None` when the choice is absent or off the criteria.
+    /// `None` when the choice is absent or off the criteria. Missing or
+    /// non-numeric probabilities pin the margin to `None` (never softens).
     fn parse(answers: &Value) -> Option<Answer> {
         let choice = match answers["completeness"]["choice"].as_str()? {
             "complete" => "complete",
             "incomplete" => "incomplete",
             _ => return None,
         };
+        let probabilities = &answers["completeness"]["probabilities"];
+        let margin = match (
+            probabilities["complete"].as_f64(),
+            probabilities["incomplete"].as_f64(),
+        ) {
+            (Some(complete), Some(incomplete)) => Some(complete - incomplete),
+            _ => None,
+        };
         Some(Answer {
             choice,
             noul: answers["facts_traceable"]["noul"].as_f64(),
+            margin,
         })
+    }
+
+    /// A `complete` choice backed by a margin at least `MARGIN`.
+    fn softens(&self) -> bool {
+        self.choice == "complete" && self.margin.is_some_and(|m| m >= MARGIN)
     }
 }
 
 /// Stop rules: mechanical `complete` proceeds regardless of the judge; a
 /// mechanical `incomplete` softens to `proceed` iff the judge answers
-/// `complete`, else (judge `incomplete` or fallback) it is `rework`.
+/// `complete` with a margin at least `MARGIN`, else (low or unknown margin,
+/// judge `incomplete`, or fallback) it is `rework`.
 pub fn decide(proposal: &str, answer: Option<&Answer>) -> &'static str {
-    match (proposal, answer.map(|a| a.choice)) {
-        ("complete", _) | (_, Some("complete")) => "proceed",
-        _ => "rework",
+    if proposal == "complete" || answer.is_some_and(|a| a.softens()) {
+        "proceed"
+    } else {
+        "rework"
     }
 }
 
 /// Surfaced at presentation: a mechanical `incomplete` softened by the judge,
 /// which is asked only on `incomplete`.
 pub fn disagreement(answer: Option<&Answer>) -> bool {
-    answer.is_some_and(|a| a.choice == "complete")
+    answer.is_some_and(|a| a.softens())
 }
 
 /// `external_facts` as `kind:value` pairs.
@@ -140,6 +162,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         )
     };
     let decision = decide(proposal, answer.as_ref());
+    let margin = answer.as_ref().map(|a| a.margin).unwrap_or_default();
     let row = json!({
         "issue": issue_field(&issues),
         "proposal": proposal,
@@ -149,6 +172,10 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         "gate_decision": decision,
         "wording_version": WORDING_VERSION,
     });
+    let extra = match answer.as_ref() {
+        Some(_) => json!({"offending_facts": offending, "margin": margin}),
+        None => json!({"offending_facts": offending}),
+    };
     Report {
         gate: "plan_completeness",
         stop: decision == "rework",
@@ -157,9 +184,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         answers,
         error,
         disagreement: Some(disagreement(answer.as_ref())),
-        extra: json!({
-            "offending_facts": offending,
-        }),
+        extra,
     }
     .emit(ctx, row)
 }
@@ -171,7 +196,19 @@ mod tests {
     const ISSUE: &str = "#10 gate plan\n\nUse provider zai-coding.";
 
     fn answer(choice: &'static str, noul: Option<f64>) -> Answer {
-        Answer { choice, noul }
+        Answer {
+            choice,
+            noul,
+            margin: None,
+        }
+    }
+
+    fn answered(choice: &'static str, margin: Option<f64>) -> Answer {
+        Answer {
+            choice,
+            noul: None,
+            margin,
+        }
     }
 
     #[test]
@@ -212,7 +249,17 @@ mod tests {
         let cases = [
             ("complete", Some(answer("complete", Some(0.9))), "proceed"),
             ("complete", Some(answer("incomplete", Some(0.1))), "proceed"),
-            ("incomplete", Some(answer("complete", Some(0.9))), "proceed"),
+            (
+                "incomplete",
+                Some(answered("complete", Some(0.7643))),
+                "proceed",
+            ),
+            (
+                "incomplete",
+                Some(answered("complete", Some(0.09))),
+                "rework",
+            ),
+            ("incomplete", Some(answered("complete", None)), "rework"),
             (
                 "incomplete",
                 Some(answer("incomplete", Some(0.1))),
@@ -235,10 +282,48 @@ mod tests {
     }
 
     #[test]
-    fn disagreement_flags_a_softened_incomplete() {
+    fn disagreement_flags_only_an_applied_soften() {
         // Arrange / Act / Assert
-        assert!(disagreement(Some(&answer("complete", None))));
-        assert!(!disagreement(Some(&answer("incomplete", None))));
+        assert!(disagreement(Some(&answered("complete", Some(0.7643)))));
+        assert!(!disagreement(Some(&answered("complete", Some(0.09)))));
+        assert!(!disagreement(Some(&answered("complete", None))));
+        assert!(!disagreement(Some(&answered("incomplete", Some(0.7643)))));
+        assert!(!disagreement(None));
+    }
+
+    #[test]
+    fn parse_reads_choice_and_computes_margin_from_probabilities() {
+        // Arrange
+        let live = json!({"facts_traceable": {"type": "noul", "noul": 0.8},
+            "completeness": {"type": "choice", "choice": "complete",
+                "probabilities": {"complete": 0.8815, "incomplete": 0.1172}}});
+        let low = json!({"completeness": {"type": "choice", "choice": "complete",
+            "probabilities": {"complete": 0.54, "incomplete": 0.45}}});
+        let missing = json!({"completeness": {"type": "choice", "choice": "complete"}});
+        let partial = json!({"completeness": {"type": "choice", "choice": "complete",
+            "probabilities": {"complete": 0.5}}});
+        let non_numeric = json!({"completeness": {"type": "choice", "choice": "complete",
+            "probabilities": {"complete": "high", "incomplete": 0.1}}});
+
+        // Act
+        let parsed_live = Answer::parse(&live);
+        let parsed_low = Answer::parse(&low);
+        let parsed_missing = Answer::parse(&missing);
+        let parsed_partial = Answer::parse(&partial);
+        let parsed_non_numeric = Answer::parse(&non_numeric);
+
+        // Assert
+        assert_eq!(parsed_live.as_ref().map(|a| a.choice), Some("complete"));
+        assert_eq!(parsed_live.as_ref().and_then(|a| a.noul), Some(0.8));
+        assert_eq!(parsed_live.as_ref().and_then(|a| a.margin), Some(0.7643));
+        let low_margin = parsed_low.as_ref().and_then(|a| a.margin);
+        assert!(low_margin.is_some_and(|m| (m - 0.09).abs() < 1e-9));
+        assert_eq!(parsed_missing.as_ref().and_then(|a| a.margin), None);
+        assert_eq!(parsed_partial.as_ref().and_then(|a| a.margin), None);
+        assert_eq!(parsed_non_numeric.as_ref().and_then(|a| a.margin), None);
+        assert!(parsed_missing.is_some());
+        assert!(parsed_partial.is_some());
+        assert!(parsed_non_numeric.is_some());
     }
 
     #[test]

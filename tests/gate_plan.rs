@@ -90,6 +90,96 @@ fn fallback_on_an_incomplete_plan_reworks_and_logs_one_coder_row() {
     assert_eq!(rows[0]["field_list"], json!(["model:sonnet"]));
 }
 
+/// `hwo gate plan` against a mocked judge API, logging into `logs`.
+fn gate_with_mock(repo: &TempDir, logs: &TempDir, answers: &Value) -> (Option<i32>, Value) {
+    use std::io::{Read, Write};
+    let payload = json!({"success": true, "errors": [],
+        "result": {"answers": answers, "model": "clef-2", "usage": {}}})
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload = payload.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut sock, _)) = listener.accept() {
+            let body = payload.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(head.as_bytes());
+            let _ = sock.write_all(body);
+            let mut buf = [0u8; 4096];
+            loop {
+                match sock.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+    });
+    let output = Command::cargo_bin("hwo")
+        .unwrap()
+        .current_dir(repo.path())
+        .args(["gate", "plan", "--session", ID])
+        .env("HWO_API_BASE", format!("http://{addr}"))
+        .env("CLOUDFLARE_API_TOKEN", "test-token")
+        .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
+        .env("HWO_LOG_DIR", logs.path())
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn a_judge_answered_row_carries_margin_and_a_low_margin_still_reworks() {
+    // Arrange: mechanical incomplete, judge complete with a sub-threshold margin
+    let fact = json!({"kind": "model", "value": "sonnet", "source": "issue"});
+    let (repo, logs) = repo(json!([fact]));
+    let answers = json!({"facts_traceable": {"type": "noul", "noul": 0.9},
+        "completeness": {"type": "choice", "choice": "complete",
+            "probabilities": {"complete": 0.54, "incomplete": 0.45}}});
+
+    // Act
+    let (code, report) = gate_with_mock(&repo, &logs, &answers);
+
+    // Assert: rework with the numeric margin surfaced, no disagreement
+    assert_eq!(code, Some(1));
+    assert_eq!(report["decision"], "rework");
+    assert_eq!(report["disagreement"], false);
+    let margin = report["margin"].as_f64().unwrap();
+    assert!((margin - 0.09).abs() < 1e-9);
+    let file = fs::read_dir(logs.path()).unwrap().next().unwrap().unwrap();
+    let row: Value = serde_json::from_str(
+        fs::read_to_string(file.path())
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row["judge_answer"], "complete");
+}
+
+#[test]
+fn a_missing_probabilities_row_reports_a_null_margin_and_reworks() {
+    // Arrange: mechanical incomplete, judge complete without probabilities
+    let fact = json!({"kind": "model", "value": "sonnet", "source": "issue"});
+    let (repo, logs) = repo(json!([fact]));
+    let answers = json!({"facts_traceable": {"type": "noul", "noul": 0.9},
+        "completeness": {"type": "choice", "choice": "complete"}});
+
+    // Act
+    let (code, report) = gate_with_mock(&repo, &logs, &answers);
+
+    // Assert: unknown margin never softens, margin key present but null
+    assert_eq!(code, Some(1));
+    assert_eq!(report["decision"], "rework");
+    assert_eq!(report["margin"], Value::Null);
+}
+
 #[test]
 fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
     // Arrange: the fact is verbatim in the issue body, so the proposal is `complete`
@@ -106,6 +196,7 @@ fn a_mechanical_complete_plan_skips_the_call_and_proceeds() {
     assert_eq!(report["answers"], Value::Null);
     assert_eq!(report["fallback"], false);
     assert_eq!(report["disagreement"], false);
+    assert!(report.get("margin").is_none());
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["stage"], "plan_completeness");
     assert_eq!(rows[0]["proposal"], "complete");
