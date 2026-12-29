@@ -128,8 +128,8 @@ impl Fixture {
         self.hwo_in(&self.repo, args)
     }
 
-    fn new_session(&self) -> Value {
-        stdout_json(&self.hwo(&["new"]))
+    fn create_session(&self) -> Value {
+        stdout_json(&self.hwo(&["create"]))
     }
 
     fn hwo_dir(&self) -> PathBuf {
@@ -182,12 +182,12 @@ fn stderr_json(out: &Output) -> Value {
 }
 
 #[test]
-fn new_creates_worktree_branch_dir_and_issue_snapshot() {
+fn create_adds_worktree_branch_dir_and_issue_snapshot() {
     // Arrange
     let fx = Fixture::new();
 
     // Act
-    let report = stdout_json(&fx.hwo(&["new", "--issue", "7"]));
+    let report = stdout_json(&fx.hwo(&["create", "--issue", "7"]));
 
     // Assert
     let id = id(&report);
@@ -215,23 +215,23 @@ fn new_creates_worktree_branch_dir_and_issue_snapshot() {
 }
 
 #[test]
-fn new_skips_ids_already_taken_in_the_same_second() {
+fn create_skips_ids_already_taken_in_the_same_second() {
     // Arrange
     let fx = Fixture::new();
-    let first: u64 = id(&fx.new_session()).parse().unwrap();
+    let first: u64 = id(&fx.create_session()).parse().unwrap();
     for id in first + 1..first + 4 {
         fs::create_dir_all(fx.hwo_dir().join(id.to_string())).unwrap();
     }
 
     // Act
-    let second: u64 = id(&fx.new_session()).parse().unwrap();
+    let second: u64 = id(&fx.create_session()).parse().unwrap();
 
     // Assert
     assert!(second >= first + 4, "{first} {second}");
 }
 
 #[test]
-fn new_skips_ids_whose_branch_already_exists() {
+fn create_skips_ids_whose_branch_already_exists() {
     // Arrange
     let fx = Fixture::new();
     let now = std::time::SystemTime::now()
@@ -244,7 +244,7 @@ fn new_skips_ids_whose_branch_already_exists() {
     }
 
     // Act
-    let out = fx.hwo(&["new"]);
+    let out = fx.hwo(&["create"]);
 
     // Assert
     assert!(
@@ -268,7 +268,7 @@ fn failed_worktree_add_removes_the_claimed_session_dir() {
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Act
-    let out = fx.hwo(&["new"]);
+    let out = fx.hwo(&["create"]);
 
     // Assert: the claimed dir, branch, and worktree are all cleaned up.
     assert!(!out.status.success(), "{out:?}");
@@ -293,7 +293,7 @@ fn failed_issue_snapshot_exits_three_without_a_worktree() {
     let fx = Fixture::new();
 
     // Act
-    let out = fx.hwo(&["new", "--issue", "7", "--issue", "9"]);
+    let out = fx.hwo(&["create", "--issue", "7", "--issue", "9"]);
 
     // Assert
     assert_eq!(out.status.code(), Some(3));
@@ -309,12 +309,12 @@ fn failed_issue_snapshot_exits_three_without_a_worktree() {
 }
 
 #[test]
-fn new_with_task_and_issue_stores_both() {
+fn create_with_task_and_issue_stores_both() {
     // Arrange
     let fx = Fixture::new();
 
     // Act
-    let report = stdout_json(&fx.hwo(&["new", "--issue", "7", "--task", "Fix the redirect\n"]));
+    let report = stdout_json(&fx.hwo(&["create", "--issue", "7", "--task", "Fix the redirect\n"]));
 
     // Assert
     let dir = fx.hwo_dir().join(id(&report));
@@ -332,7 +332,7 @@ fn blank_task_exits_two_before_git_runs() {
     let fx = Fixture::new();
 
     // Act
-    let out = fx.hwo(&["new", "--task", " \n"]);
+    let out = fx.hwo(&["create", "--task", " \n"]);
 
     // Assert
     assert_eq!(out.status.code(), Some(2));
@@ -349,7 +349,7 @@ fn blank_task_exits_two_before_git_runs() {
 fn resume_reattaches_surviving_branch_without_reset() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let id = id(&report);
     let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
     let head = fx.commit(&worktree, "work");
@@ -370,7 +370,7 @@ fn resume_reattaches_surviving_branch_without_reset() {
 fn resume_infers_session_from_cwd() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
 
     // Act
@@ -384,7 +384,7 @@ fn resume_infers_session_from_cwd() {
 fn list_reports_worktree_branch_phase_and_pr_url() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let progress =
         json!({"phases": {"SETUP": "done", "RESEARCH": "skipped", "PLAN": "in_progress"}});
     let check = json!({"verdict": "pass", "pr_url": "https://example.com/pr/1"});
@@ -412,7 +412,7 @@ fn list_reports_worktree_branch_phase_and_pr_url() {
 fn list_without_progress_reports_nulls() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     fx.git(
         &fx.repo,
         &["worktree", "remove", report["worktree"].as_str().unwrap()],
@@ -430,34 +430,34 @@ fn list_without_progress_reports_nulls() {
 }
 
 #[test]
-fn clean_removes_merged_session_and_purge_deletes_dir() {
+fn delete_removes_merged_session_and_purge_deletes_dir() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let id = id(&report);
 
     // Act
-    let cleaned = stdout_json(&fx.hwo(&["clean", &id, "--purge"]));
+    let deleted = stdout_json(&fx.hwo(&["delete", &id, "--purge"]));
 
     // Assert
-    assert_eq!(cleaned["purged"], true);
+    assert_eq!(deleted["purged"], true);
     assert!(!Path::new(report["worktree"].as_str().unwrap()).exists());
     assert!(!Path::new(report["dir"].as_str().unwrap()).exists());
     assert_eq!(fx.git(&fx.repo, &["branch", "--list", "feat/*"]), "");
 }
 
 #[test]
-fn clean_refuses_dirty_worktree_unless_forced() {
+fn delete_refuses_dirty_worktree_unless_forced() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let id = id(&report);
     let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
     fs::write(worktree.join("scratch"), "x").unwrap();
 
     // Act
-    let refused = fx.hwo(&["clean", &id]);
-    let forced = fx.hwo(&["clean", &id, "--force"]);
+    let refused = fx.hwo(&["delete", &id]);
+    let forced = fx.hwo(&["delete", &id, "--force"]);
 
     // Assert
     assert_eq!(refused.status.code(), Some(1));
@@ -473,15 +473,15 @@ fn clean_refuses_dirty_worktree_unless_forced() {
 }
 
 #[test]
-fn clean_refuses_unmerged_branch() {
+fn delete_refuses_unmerged_branch() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
     fx.commit(&worktree, "work");
 
     // Act
-    let out = fx.hwo(&["clean", &id(&report)]);
+    let out = fx.hwo(&["delete", &id(&report)]);
 
     // Assert
     assert_eq!(out.status.code(), Some(1));
@@ -495,27 +495,27 @@ fn clean_refuses_unmerged_branch() {
 }
 
 #[test]
-fn clean_removes_the_placeholder_branch_after_a_rename() {
+fn delete_removes_the_placeholder_branch_after_a_rename() {
     // Arrange: the worktree moved from `feat/session-<id>` to the plan's branch.
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
     fx.git(&worktree, &["checkout", "-q", "-B", "12-plan"]);
 
     // Act
-    let cleaned = stdout_json(&fx.hwo(&["clean", &id(&report)]));
+    let deleted = stdout_json(&fx.hwo(&["delete", &id(&report)]));
 
     // Assert
-    assert_eq!(cleaned["branch_removed"], "12-plan");
+    assert_eq!(deleted["branch_removed"], "12-plan");
     assert_eq!(fx.git(&fx.repo, &["branch", "--list", "feat/*"]), "");
 }
 
 #[test]
-fn clean_keeps_a_placeholder_branch_with_unmerged_commits() {
+fn delete_keeps_a_placeholder_branch_with_unmerged_commits() {
     // Arrange: the placeholder holds a commit `origin/main` lacks; the plan's branch is merged.
     for force in [false, true] {
         let fx = Fixture::new();
-        let report = fx.new_session();
+        let report = fx.create_session();
         let id = id(&report);
         let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
         fx.commit(&worktree, "work");
@@ -525,12 +525,12 @@ fn clean_keeps_a_placeholder_branch_with_unmerged_commits() {
         );
 
         // Act
-        let mut args = vec!["clean", id.as_str()];
+        let mut args = vec!["delete", id.as_str()];
         args.extend(force.then_some("--force"));
-        let cleaned = stdout_json(&fx.hwo(&args));
+        let deleted = stdout_json(&fx.hwo(&args));
 
         // Assert
-        assert_eq!(cleaned["branch_removed"], "12-plan");
+        assert_eq!(deleted["branch_removed"], "12-plan");
         let kept = fx.git(&fx.repo, &["branch", "--list", "feat/*"]);
         assert!(kept.contains(&format!("feat/session-{id}")), "{kept}");
     }
@@ -540,7 +540,7 @@ fn clean_keeps_a_placeholder_branch_with_unmerged_commits() {
 fn unknown_id_exits_two_with_hint_listing_sessions() {
     // Arrange
     let fx = Fixture::new();
-    let id = id(&fx.new_session());
+    let id = id(&fx.create_session());
 
     // Act
     let out = fx.hwo(&["resume", "1"]);
@@ -557,7 +557,7 @@ fn failed_worktree_add_exits_three_without_looping_or_leaving_a_branch() {
     fs::write(fx.repo.join(".worktrees"), "not a directory").unwrap();
 
     // Act
-    let out = fx.hwo(&["new"]);
+    let out = fx.hwo(&["create"]);
 
     // Assert
     assert_eq!(out.status.code(), Some(3));
@@ -580,7 +580,7 @@ fn failed_post_checkout_hook_leaves_no_worktree_or_branch() {
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Act
-    let out = fx.hwo(&["new"]);
+    let out = fx.hwo(&["create"]);
 
     // Assert
     assert_eq!(out.status.code(), Some(3));
@@ -596,7 +596,7 @@ fn failed_post_checkout_hook_leaves_no_worktree_or_branch() {
 }
 
 #[test]
-fn concurrent_new_calls_all_succeed_after_origin_moved() {
+fn concurrent_create_calls_all_succeed_after_origin_moved() {
     // Arrange
     let fx = Fixture::new();
     for round in 0..3 {
@@ -610,7 +610,7 @@ fn concurrent_new_calls_all_succeed_after_origin_moved() {
         // Act
         let children: Vec<_> = (0..6)
             .map(|_| {
-                fx.hwo_cmd(&fx.repo, &["new"])
+                fx.hwo_cmd(&fx.repo, &["create"])
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()
@@ -640,13 +640,13 @@ fn base_starting_with_a_dash_exits_two_before_git_runs() {
     );
 
     // Act
-    let new = fx.hwo(&["new", &injected]);
-    let clean = fx.hwo(&["clean", "1", "--base=-x"]);
+    let create = fx.hwo(&["create", &injected]);
+    let delete = fx.hwo(&["delete", "1", "--base=-x"]);
 
     // Assert
-    assert_eq!(new.status.code(), Some(2));
-    assert_eq!(clean.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&new.stderr).contains("--base main"));
+    assert_eq!(create.status.code(), Some(2));
+    assert_eq!(delete.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&create.stderr).contains("--base main"));
     assert!(!marker.exists());
 }
 
@@ -668,10 +668,10 @@ fn outside_a_checkout_names_the_cause_and_suggests_session() {
 }
 
 #[test]
-fn clean_refuses_detached_head_with_unreachable_commits() {
+fn delete_refuses_detached_head_with_unreachable_commits() {
     // Arrange
     let fx = Fixture::new();
-    let (lost, kept) = (fx.new_session(), fx.new_session());
+    let (lost, kept) = (fx.create_session(), fx.create_session());
     for report in [&lost, &kept] {
         let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
         fx.git(&worktree, &["checkout", "-q", "--detach"]);
@@ -680,8 +680,8 @@ fn clean_refuses_detached_head_with_unreachable_commits() {
     fx.commit(&lost_worktree, "detached-work");
 
     // Act
-    let refused = fx.hwo(&["clean", "--session", &id(&lost)]);
-    let cleaned = fx.hwo(&["clean", "--session", &id(&kept)]);
+    let refused = fx.hwo(&["delete", "--session", &id(&lost)]);
+    let deleted = fx.hwo(&["delete", "--session", &id(&kept)]);
 
     // Assert
     assert_eq!(refused.status.code(), Some(1));
@@ -692,37 +692,37 @@ fn clean_refuses_detached_head_with_unreachable_commits() {
             .contains("switch -c")
     );
     assert!(lost_worktree.exists());
-    assert_eq!(stdout_json(&cleaned)["worktree_removed"], true);
+    assert_eq!(stdout_json(&deleted)["worktree_removed"], true);
 }
 
 #[test]
-fn clean_never_deletes_the_base_branch() {
+fn delete_never_deletes_the_base_branch() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     fx.git(&fx.repo, &["checkout", "-q", "-b", "other"]);
     let worktree = PathBuf::from(report["worktree"].as_str().unwrap());
     fx.git(&worktree, &["switch", "-q", "main"]);
 
     // Act
-    let cleaned = stdout_json(&fx.hwo(&["clean", &id(&report)]));
+    let deleted = stdout_json(&fx.hwo(&["delete", &id(&report)]));
 
     // Assert
-    assert_eq!(cleaned["branch_removed"], Value::Null);
+    assert_eq!(deleted["branch_removed"], Value::Null);
     assert_eq!(fx.git(&fx.repo, &["branch", "--list", "main"]), "main");
 }
 
 #[test]
-fn broken_worktree_is_listed_and_only_forced_clean_removes_it() {
+fn broken_worktree_is_listed_and_only_forced_delete_removes_it() {
     // Arrange
     let fx = Fixture::new();
-    let (broken, healthy) = (fx.new_session(), fx.new_session());
+    let (broken, healthy) = (fx.create_session(), fx.create_session());
     fs::remove_dir_all(fx.repo.join(".git/worktrees").join(id(&broken))).unwrap();
 
     // Act
     let listed = stdout_json(&fx.hwo(&["list"]));
-    let refused = fx.hwo(&["clean", &id(&broken)]);
-    let forced = stdout_json(&fx.hwo(&["clean", &id(&broken), "--force"]));
+    let refused = fx.hwo(&["delete", &id(&broken)]);
+    let forced = stdout_json(&fx.hwo(&["delete", &id(&broken), "--force"]));
 
     // Assert
     let sessions = listed["sessions"].as_array().unwrap();
@@ -743,7 +743,7 @@ fn broken_worktree_is_listed_and_only_forced_clean_removes_it() {
 fn squash_merge_counts_only_when_the_pr_head_is_the_local_tip() {
     // Arrange
     let fx = Fixture::new();
-    let (stale, merged) = (fx.new_session(), fx.new_session());
+    let (stale, merged) = (fx.create_session(), fx.create_session());
     let stale_wt = PathBuf::from(stale["worktree"].as_str().unwrap());
     let old_tip = fx.commit(&stale_wt, "squashed");
     fx.commit(&stale_wt, "after-merge");
@@ -752,31 +752,31 @@ fn squash_merge_counts_only_when_the_pr_head_is_the_local_tip() {
 
     // Act
     let refused = fx
-        .hwo_cmd(&fx.repo, &["clean", &id(&stale)])
+        .hwo_cmd(&fx.repo, &["delete", &id(&stale)])
         .env("GH_PRS", prs(&old_tip))
         .output()
         .unwrap();
-    let cleaned = fx
-        .hwo_cmd(&fx.repo, &["clean", &id(&merged)])
+    let deleted = fx
+        .hwo_cmd(&fx.repo, &["delete", &id(&merged)])
         .env("GH_PRS", prs(&tip))
         .output()
         .unwrap();
 
     // Assert
     assert_eq!(refused.status.code(), Some(1));
-    assert_eq!(stdout_json(&cleaned)["branch_removed"], merged["branch"]);
+    assert_eq!(stdout_json(&deleted)["branch_removed"], merged["branch"]);
 }
 
 #[test]
-fn gh_failure_in_clean_hints_force() {
+fn gh_failure_in_delete_hints_force() {
     // Arrange
     let fx = Fixture::new();
-    let report = fx.new_session();
+    let report = fx.create_session();
     fx.commit(Path::new(report["worktree"].as_str().unwrap()), "work");
 
     // Act
     let out = fx
-        .hwo_cmd(&fx.repo, &["clean", &id(&report)])
+        .hwo_cmd(&fx.repo, &["delete", &id(&report)])
         .env("GH_PRS", "fail")
         .output()
         .unwrap();
@@ -791,14 +791,14 @@ fn gh_failure_in_clean_hints_force() {
 }
 
 #[test]
-fn new_excludes_worktrees_once_when_not_ignored() {
+fn create_excludes_worktrees_once_when_not_ignored() {
     // Arrange
     let fx = Fixture::new();
     fs::remove_file(fx.repo.join(".gitignore")).unwrap();
 
     // Act
-    fx.new_session();
-    fx.new_session();
+    fx.create_session();
+    fx.create_session();
 
     // Assert
     let exclude = fs::read_to_string(fx.repo.join(".git/info/exclude")).unwrap();
@@ -807,7 +807,7 @@ fn new_excludes_worktrees_once_when_not_ignored() {
 }
 
 #[test]
-fn new_in_a_submodule_roots_worktrees_in_the_submodule() {
+fn create_in_a_submodule_roots_worktrees_in_the_submodule() {
     // Arrange
     let fx = Fixture::new();
     let sup = fx.repo.parent().unwrap().join("super");
@@ -832,7 +832,7 @@ fn new_in_a_submodule_roots_worktrees_in_the_submodule() {
     let sub = sup.join("sub");
 
     // Act
-    let report = stdout_json(&fx.hwo_in(&sub, &["new"]));
+    let report = stdout_json(&fx.hwo_in(&sub, &["create"]));
 
     // Assert
     let worktree = sub.join(".worktrees").join(id(&report));
@@ -847,7 +847,7 @@ fn new_in_a_submodule_roots_worktrees_in_the_submodule() {
 }
 
 #[test]
-fn session_new_survives_sibling_prune_during_add() {
+fn session_create_survives_sibling_prune_during_add() {
     // Arrange: the shim's scripted `worktree add` emulates the steal window —
     // a dangling-gitdir admin dir plus a real prune — and dies with the locked
     // fatal unless hwo holds the worktree lock around its add.
@@ -855,7 +855,7 @@ fn session_new_survives_sibling_prune_during_add() {
     fx.with_prune_race_shim();
 
     // Act
-    let report = stdout_json(&fx.hwo(&["new"]));
+    let report = stdout_json(&fx.hwo(&["create"]));
 
     // Assert: the session is usable.
     let id = id(&report);
@@ -869,7 +869,7 @@ fn session_new_survives_sibling_prune_during_add() {
         branches.contains(&format!("feat/session-{id}")),
         "{branches}"
     );
-    assert!(!fx.lock_dir().exists(), "lock released after new");
+    assert!(!fx.lock_dir().exists(), "lock released after create");
 }
 
 #[test]
@@ -889,11 +889,11 @@ fn stale_worktree_lock_is_taken_over_immediately() {
     drop(stamp);
 
     // Act
-    let report = stdout_json(&fx.hwo(&["new"]));
+    let report = stdout_json(&fx.hwo(&["create"]));
 
     // Assert: takeover succeeded and the lock is released again.
     assert!(fx.repo.join(format!(".worktrees/{}", id(&report))).exists());
-    assert!(!lock.exists(), "lock released after new");
+    assert!(!lock.exists(), "lock released after create");
 }
 
 #[test]
@@ -906,7 +906,7 @@ fn fresh_worktree_lock_times_out_with_exit_three() {
     fs::write(lock.join("stamp"), "held").unwrap();
 
     // Act
-    let out = fx.hwo(&["new"]);
+    let out = fx.hwo(&["create"]);
 
     // Assert: bounded failure naming the lock, and the live lock is not stolen.
     assert_eq!(out.status.code(), Some(3), "{out:?}");
@@ -920,27 +920,27 @@ fn fresh_worktree_lock_times_out_with_exit_three() {
 }
 
 #[test]
-fn worktree_lock_released_after_new_completes() {
+fn worktree_lock_released_after_create_completes() {
     // Arrange
     let fx = Fixture::new();
     let lock = fx.lock_dir();
 
-    // Act: a successful new.
-    let report = stdout_json(&fx.hwo(&["new"]));
+    // Act: a successful create.
+    let report = stdout_json(&fx.hwo(&["create"]));
     let _ = id(&report);
 
     // Assert: the Drop guard released the lock.
-    assert!(!lock.exists(), "lock released after a successful new");
+    assert!(!lock.exists(), "lock released after a successful create");
 
-    // Act: a failing new (post-checkout hook kills the add under the lock).
+    // Act: a failing create (post-checkout hook kills the add under the lock).
     let hook = fx.repo.join(".git/hooks/post-checkout");
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let out = fx.hwo(&["new"]);
+    let out = fx.hwo(&["create"]);
 
-    // Assert: still released, so the next new acquires immediately.
+    // Assert: still released, so the next create acquires immediately.
     assert_eq!(out.status.code(), Some(3), "{out:?}");
-    assert!(!lock.exists(), "lock released after a failing new");
+    assert!(!lock.exists(), "lock released after a failing create");
     fs::remove_file(&hook).unwrap();
-    stdout_json(&fx.hwo(&["new"]));
+    stdout_json(&fx.hwo(&["create"]));
 }

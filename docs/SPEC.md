@@ -28,7 +28,7 @@ In: agent sessions on git worktrees, JSON handoffs between agents, Clef decision
 
 Provider JSON mode is advisory (Workers AI does not guarantee schema conformance); `hwo handoff validate` is the authoritative validator. hwo owns the session state no harness provides (worktree, branch, handoff dir, phase and PR tracking); harness worktree ergonomics (`claude --worktree`, pi subagent isolation) complement it, not replace it.
 
-Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI, `git fetch` (`session new`) and `gh` (issue snapshots in `session new`, the squash-merge lookup in `session clean`).
+Out: PR review (furet), any daemon, MCP server or database, network calls other than Cloudflare Workers AI, `git fetch` (`session create`) and `gh` (issue snapshots in `session create`, the squash-merge lookup in `session delete`).
 
 ## 3. LLM-facing conventions
 
@@ -40,7 +40,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
   | Code | Meaning | Agent action |
   |---|---|---|
   | 0 | ok / proceed | continue |
-  | 1 | decision or refusal: gate stop, close, recheck, rework or defect; `session clean` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
+  | 1 | decision or refusal: gate stop, close, recheck, rework or defect; `session delete` refused (dirty, broken, unreachable detached HEAD or unmerged) | read `decision` or `error`, follow the skill rule |
   | 2 | invalid input: bad flags or subcommands (clap usage errors, same `{error, hint}` shape), unknown session id, handoff file missing or invalid (`error` is `missing` or `invalid`), malformed `judge` body, unknown `--model` or `HWO_MODEL` | fix per `hint` (missing handoff: re-spawn its author), rerun |
   | 3 | environment unavailable: `git` or `gh` missing or failing, a file system error, all 32 candidate session ids taken, the worktree lock held by another session (§4); for `judge` only, also missing credentials or an unreachable model (prints `{fallback: true}`) | `judge`: continue without the answer; otherwise stop and report |
 
@@ -52,7 +52,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 | Data | Location | Why |
 |---|---|---|
-| Worktree | `<repo>/.worktrees/<id>` (`<repo>` is the main worktree's top level, so submodules get their own) | unchanged; `new` adds `.worktrees/` to `<git-common-dir>/info/exclude` unless already ignored |
+| Worktree | `<repo>/.worktrees/<id>` (`<repo>` is the main worktree's top level, so submodules get their own) | unchanged; `create` adds `.worktrees/` to `<git-common-dir>/info/exclude` unless already ignored |
 | Session dir | `<git-common-dir>/hwo/<id>/` | shared by all worktrees, invisible to `git status`, survives `git worktree remove` |
 | Decision log | `${HWO_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/hwo}/<host>.jsonl` | cross-repo telemetry |
 
@@ -60,7 +60,7 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 - Unlike gates, a handoff log append failure is swallowed: `hwo handoff` never reports `log_error`, so its stdout, stderr and exit code never depend on whether the log is writable.
 - The log dir is never relative: a relative `HWO_LOG_DIR` or `XDG_STATE_HOME` is ignored, and without `HOME` the account's home directory is used; when none is known the append fails and the command reports `log_error`.
 - Session id: Unix seconds, printed as a string (`"session"`, matching the handoffs' `session_id`). No random source.
-- Concurrency: `new` skips ids whose worktree or branch `feat/session-<id>` exists, then claims an id atomically by creating its session dir `<git-common-dir>/hwo/<id>` (`mkdir`, which fails if it exists, so a lost race moves on to the next id); it tries at most 32 ids, then exits 3. A failed `git branch` removes the claimed dir; a failed `git worktree add` removes any worktree it left, deletes that branch and the claimed dir; both exit 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. `git worktree prune` is serialized against in-flight `git worktree add` by a transient lock dir `<git-common-dir>/hwo-lock` (create-new, so one holder wins; released by Drop on exit, including early returns and panics): `new` holds it around its prune and around its add (two sections), `resume` holds one section across its prune and its detached-path add, and `clean` holds it only around the broken-worktree prune. A waiter is bounded at 10 s polling every 25 ms; on timeout it exits 3 with a hint naming the lock dir and to remove it, then rerun. A lock whose stamp (or the dir itself) is older than 600 s belongs to a crashed process and is taken over.
+- Concurrency: `create` skips ids whose worktree or branch `feat/session-<id>` exists, then claims an id atomically by creating its session dir `<git-common-dir>/hwo/<id>` (`mkdir`, which fails if it exists, so a lost race moves on to the next id); it tries at most 32 ids, then exits 3. A failed `git branch` removes the claimed dir; a failed `git worktree add` removes any worktree it left, deletes that branch and the claimed dir; both exit 3. A concurrent `git fetch` that loses the `origin/<base>` ref lock counts as fetched. `git worktree prune` is serialized against in-flight `git worktree add` by a transient lock dir `<git-common-dir>/hwo-lock` (create-new, so one holder wins; released by Drop on exit, including early returns and panics): `create` holds it around its prune and around its add (two sections), `resume` holds one section across its prune and its detached-path add, and `delete` holds it only around the broken-worktree prune. A waiter is bounded at 10 s polling every 25 ms; on timeout it exits 3 with a hint naming the lock dir and to remove it, then rerun. A lock whose stamp (or the dir itself) is older than 600 s belongs to a crashed process and is taken over.
 - Handoff file names stay as today (`00-progress.json`, `01a-research-scout.json`, `01b-research-guard.json`, `02-plan.json`, `03-build.json`, `04-validation.json`, `shot-*.png`) plus `issue-<N>.json` and `task.md`.
 
 ## 5. Commands
@@ -69,10 +69,10 @@ Out: PR review (furet), any daemon, MCP server or database, network calls other 
 
 | Command | Does |
 |---|---|
-| `hwo session new [--base main] [--issue N]... [--task <text>]` | `git worktree prune`, `git fetch origin <base>`, snapshots each issue via `gh issue view N --json number,title,body,url`, claims the session dir (§4), then `git branch --no-track feat/session-<id> origin/<base>` and `git worktree add`; a failed fetch (missing origin or `<base>`) or snapshot exits 3 before any worktree is created; `--task` (for work without an issue, combinable with `--issue`) is stored verbatim as `task.md`, a blank one exits 2 before any git call |
+| `hwo session create [--base main] [--issue N]... [--task <text>]` | `git worktree prune`, `git fetch origin <base>`, snapshots each issue via `gh issue view N --json number,title,body,url`, claims the session dir (§4), then `git branch --no-track feat/session-<id> origin/<base>` and `git worktree add`; a failed fetch (missing origin or `<base>`) or snapshot exits 3 before any worktree is created; `--task` (for work without an issue, combinable with `--issue`) is stored verbatim as `task.md`, a blank one exits 2 before any git call |
 | `hwo session resume [<id> \| --session <id>]` | reattaches worktree and branch as-is, never resets |
 | `hwo session list` | id, worktree present, branch, phase from progress, `pr_url` from `04-validation.json` |
-| `hwo session clean [<id> \| --session <id>] [--force] [--purge] [--base main]` | removes worktree and branch, never the `<base>` branch, and the placeholder `feat/session-<id>` when `origin/<base>` contains its tip; without `--force` refuses (exit 1) a dirty or broken worktree, a detached HEAD whose commit no local branch or `origin/<base>` contains, or an unmerged branch, and exits 2 when `origin/<base>` is missing; `--force` also removes a broken worktree directory; `--purge` also deletes the session dir |
+| `hwo session delete [<id> \| --session <id>] [--force] [--purge] [--base main]` | removes worktree and branch, never the `<base>` branch, and the placeholder `feat/session-<id>` when `origin/<base>` contains its tip; without `--force` refuses (exit 1) a dirty or broken worktree, a detached HEAD whose commit no local branch or `origin/<base>` contains, or an unmerged branch, and exits 2 when `origin/<base>` is missing; `--force` also removes a broken worktree directory; `--purge` also deletes the session dir |
 
 `--base` values starting with `-` exit 2 (they would reach git as options).
 
@@ -80,9 +80,9 @@ Issue text: the gates that read issue snapshots (`tier`, `premise`, `plan`) also
 
 Outputs:
 
-- `new` and `resume`: `{"session","worktree","branch","dir","issues"}`.
+- `create` and `resume`: `{"session","worktree","branch","dir","issues"}`.
 - `list`: `{"sessions":[{"session","worktree","branch","phase","pr_url"}]}`; `worktree` is a bool (false when missing or unreadable by git), `branch` null when gone or detached, `phase` the first phase in `00-progress.json` not marked `done` or `skipped` (`COMPLETE` when all are, null without a readable `phases` object), `pr_url` from `04-validation.json`, null when absent.
-- `clean`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --head <branch> --state merged --json headRefOid` finds a PR whose head commit is the local branch tip (squash merges).
+- `delete`: `{"session","worktree_removed","branch_removed","purged"}`; `branch_removed` is the deleted branch name or null. A branch counts as merged when `origin/<base>` contains it or `gh pr list --head <branch> --state merged --json headRefOid` finds a PR whose head commit is the local branch tip (squash merges).
 
 ### handoff
 
@@ -161,7 +161,7 @@ One binary crate, no async.
 ```text
 src/main.rs        clap derive, JSON output, exit codes
 src/git.rs         std::process::Command wrappers for git and gh
-src/session.rs     new, resume, list, clean
+src/session.rs     create, resume, list, delete
 src/handoff.rs     stage schemas (schemars), validation
 src/clef/          judge command, model selection, body cap (mod.rs); normalization (normalize.rs), spec validation (validate.rs), images (images.rs), request, retry, redaction (client.rs)
 src/log.rs         jsonl append
