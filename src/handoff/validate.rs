@@ -68,17 +68,17 @@ fn strip(schema: &mut Value) {
     }
 }
 
-/// Validate a handoff body, which must be a JSON object, by deserializing it into
-/// the stage's type; fails with the failing field as a `(path, reason)` pair (for
-/// `plan`, a non-object `external_facts` entry first), plus (for `plan`) every
-/// `PLAN_FULL_KEYS` entry still missing in the full tier, and (for a `fail` check)
-/// a blank `retry_instructions`.
+/// Validate a handoff body, which must be a JSON object, by checking it for wrong
+/// JSON types against the stage's schema, then deserializing it into the stage's
+/// type; fails with the failing field as a `(path, reason)` pair, plus (for `plan`)
+/// every `PLAN_FULL_KEYS` entry still missing in the full tier, and (for a `fail`
+/// check) a blank `retry_instructions`.
 pub(super) fn validate(stage: Stage, value: &Value) -> Result<(), Vec<(String, String)>> {
     // serde reads a struct from a sequence, so objects are checked first.
     if !value.is_object() {
         return Err(vec![("top level".to_string(), NOT_OBJECT.to_string())]);
     }
-    let mut errors: Vec<(String, String)> = non_object_fact(stage, value)
+    let mut errors: Vec<(String, String)> = mistyped(&schema(stage), value)
         .or_else(|| deserialize_stage(stage, value).err())
         .into_iter()
         .collect();
@@ -97,11 +97,33 @@ pub(super) fn validate(stage: Stage, value: &Value) -> Result<(), Vec<(String, S
 
 const NOT_OBJECT: &str = "expected a JSON object";
 
-/// The first plan `external_facts` entry that is not an object.
-fn non_object_fact(stage: Stage, value: &Value) -> Option<(String, String)> {
-    let facts = value["external_facts"].as_array()?;
-    let i = facts.iter().position(|f| !f.is_object())?;
-    (stage == Stage::Plan).then(|| (format!("external_facts[{i}]"), NOT_OBJECT.to_string()))
+/// The first value that is not the object or string its schema declares: serde also
+/// reads a struct from an array and a unit variant from `{"variant": null}`.
+fn mistyped(root: &Value, value: &Value) -> Option<(String, String)> {
+    fn walk(root: &Value, s: &Value, v: &Value, path: String) -> Option<(String, String)> {
+        let s = match s["$ref"].as_str() {
+            Some(r) => root.pointer(r.trim_start_matches('#'))?,
+            None => s,
+        };
+        if let Some(props) = s["properties"].as_object() {
+            let Some(v) = v.as_object() else {
+                return Some((path, NOT_OBJECT.to_string()));
+            };
+            let dot = if path.is_empty() { "" } else { "." };
+            return props
+                .iter()
+                .find_map(|(k, s)| walk(root, s, v.get(k)?, format!("{path}{dot}{k}")));
+        }
+        if (s["enum"].is_array() || s["oneOf"].is_array()) && !v.is_string() {
+            return Some((path, "expected a string".to_string()));
+        }
+        let items = s.get("items")?;
+        v.as_array()?
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| walk(root, items, v, format!("{path}[{i}]")))
+    }
+    walk(root, root, value, String::new())
 }
 
 /// Deserialize `value` into `stage`'s type, discarding it: only the first failing
@@ -365,7 +387,58 @@ mod tests {
         let err = join_errors(&validate(Stage::Check, &input).unwrap_err());
 
         // Assert
-        assert!(err.starts_with("verdict: invalid type: map"), "{err}");
+        assert_eq!(err, "verdict: expected a string");
+    }
+
+    #[test]
+    fn a_wrong_json_type_at_any_depth_names_its_field() {
+        // Arrange
+        let cases: [BrokenCase; 6] = [
+            (
+                Stage::Scout,
+                |v| v["premise"]["now"] = json!(["ready", []]),
+                "premise.now: expected a JSON object",
+            ),
+            (
+                Stage::Build,
+                |v| v["test_results"] = json!([1, 0, 0]),
+                "test_results: expected a JSON object",
+            ),
+            (
+                Stage::Plan,
+                |v| v["line_budget"] = json!([5]),
+                "line_budget: expected a JSON object",
+            ),
+            (
+                Stage::Plan,
+                |v| v["complexity"] = json!({"full": null}),
+                "complexity: expected a string",
+            ),
+            (
+                Stage::Progress,
+                |v| v["phases"]["SETUP"] = json!({"done": null}),
+                "phases.SETUP: expected a string",
+            ),
+            (
+                Stage::Guard,
+                |v| {
+                    v["guard_test_gaps"] = json!([
+                        {"function": "f", "predicate": "p", "tag": {"edge_case": null}}
+                    ]);
+                },
+                "guard_test_gaps[0].tag: expected a string",
+            ),
+        ];
+        for (stage, break_it, expected) in cases {
+            let mut input = minimal(stage);
+            break_it(&mut input);
+
+            // Act
+            let err = join_errors(&validate(stage, &input).unwrap_err());
+
+            // Assert
+            assert_eq!(err, expected, "{}", stage.name());
+        }
     }
 
     #[test]
@@ -396,7 +469,7 @@ mod tests {
             ),
             (
                 json!({"kind": "api", "value": "x", "source": {"issue": null}}),
-                "external_facts[0].source: invalid type: map",
+                "external_facts[0].source: expected a string",
             ),
             (json!("str"), "external_facts[0]: expected a JSON object"),
             (
@@ -706,8 +779,15 @@ mod tests {
             // Arrange / Act
             let text = schema(*stage).to_string();
 
-            // Assert
-            for key in [r#""title""#, r#""format""#, r#""default""#, ":true"] {
+            // Assert: `mistyped` does not follow `anyOf` or `allOf`.
+            for key in [
+                r#""title""#,
+                r#""format""#,
+                r#""default""#,
+                ":true",
+                r#""anyOf""#,
+                r#""allOf""#,
+            ] {
                 assert!(!text.contains(key), "{}: {key}", stage.name());
             }
         }

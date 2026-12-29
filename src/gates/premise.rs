@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{Ctx, Report, issue_field};
-use crate::{Code, Outcome, handoff::Stage};
+use crate::{Outcome, handoff::Stage};
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 5;
@@ -39,19 +39,18 @@ pub enum Verdict {
     Blocked,
 }
 
-/// Scout's verdict from `premise.need` and `premise.now`: blocked, then
-/// falsified, then the need verdict. `None` on any unknown verdict string.
-pub fn propose(scout: &Value) -> Option<Verdict> {
+/// Scout's verdict from `premise.need` and `premise.now`: the need verdict when
+/// `now` is ready, else blocked.
+pub fn propose(scout: &Value) -> Verdict {
     let premise = &scout["premise"];
     match (
         premise["need"]["verdict"].as_str(),
         premise["now"]["verdict"].as_str(),
     ) {
-        (_, Some("blocked")) => Some(Verdict::Blocked),
-        (Some("falsified"), _) => Some(Verdict::Falsified),
-        (Some("diverges"), _) => Some(Verdict::Diverges),
-        (Some("sound"), Some("ready")) => Some(Verdict::Sound),
-        _ => None,
+        (Some("falsified"), Some("ready")) => Verdict::Falsified,
+        (Some("diverges"), Some("ready")) => Verdict::Diverges,
+        (Some("sound"), Some("ready")) => Verdict::Sound,
+        _ => Verdict::Blocked,
     }
 }
 
@@ -109,13 +108,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let guard = ctx.handoff(Stage::Guard)?;
     let issues = ctx.issues(&[]);
     let text = ctx.issue_text(&issues)?;
-    let Some(proposed) = propose(&scout) else {
-        return Err(Outcome::fail(
-            Code::Invalid,
-            "invalid verdict",
-            "re-spawn coder-scout: premise.need.verdict must be sound|diverges|falsified and premise.now.verdict must be ready|blocked",
-        ));
-    };
+    let proposed = propose(&scout);
     let (work_left, answers, input_tokens, error) = if proposed == Verdict::Falsified {
         ctx.judged(
             &questions(&scout, guard.as_ref(), &text),
@@ -162,23 +155,18 @@ mod tests {
     fn propose_ranks_blocked_then_falsified_then_need() {
         // Arrange
         let cases = [
-            (("falsified", "blocked"), Some(Verdict::Blocked)),
-            (("sound", "blocked"), Some(Verdict::Blocked)),
-            (("falsified", "ready"), Some(Verdict::Falsified)),
-            (("diverges", "ready"), Some(Verdict::Diverges)),
-            (("sound", "ready"), Some(Verdict::Sound)),
+            (("falsified", "blocked"), Verdict::Blocked),
+            (("sound", "blocked"), Verdict::Blocked),
+            (("diverges", "later"), Verdict::Blocked),
+            (("falsified", "ready"), Verdict::Falsified),
+            (("diverges", "ready"), Verdict::Diverges),
+            (("sound", "ready"), Verdict::Sound),
         ];
 
         // Act / Assert
         for ((need, now), expected) in cases {
             assert_eq!(propose(&scout(need, now)), expected, "{need}/{now}");
         }
-    }
-
-    #[test]
-    fn propose_yields_none_on_an_unknown_verdict_string() {
-        // Arrange / Act / Assert
-        assert_eq!(propose(&scout("proceed", "ready")), None);
     }
 
     #[test]
