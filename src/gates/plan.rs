@@ -143,17 +143,6 @@ pub fn disagreement(answer: Option<&Answer>) -> bool {
     answer.is_some_and(|a| a.softens())
 }
 
-/// `external_facts` as `kind:value` pairs.
-fn field_list(facts: &[Value]) -> Vec<String> {
-    facts
-        .iter()
-        .map(|f| {
-            let s = |k: &str| f[k].as_str().unwrap_or("").to_string();
-            format!("{}:{}", s("kind"), s("value"))
-        })
-        .collect()
-}
-
 /// Runs `hwo gate plan`: mechanical proposal, one Clef call, else fallback.
 pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let plan = ctx.require(Stage::Plan)?;
@@ -176,9 +165,11 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let row = json!({
         "issue": issue_field(&issues),
         "proposal": proposal,
-        "field_list": field_list(&facts),
+        "facts": facts.len(),
+        "offending": offending.len(),
         "judge_answer": answer.as_ref().map(|a| a.choice),
         "noul": answer.as_ref().and_then(|a| a.noul),
+        "margin": margin,
         "gate_decision": decision,
         "wording_version": WORDING_VERSION,
     });
@@ -368,14 +359,5 @@ mod tests {
         let choice = &body["questions"]["completeness"];
         assert_eq!(choice["type"], "choice");
         assert_eq!(choice["criteria"]["incomplete"], INCOMPLETE);
-    }
-
-    #[test]
-    fn field_list_pairs_kind_and_value() {
-        // Arrange / Act / Assert
-        assert_eq!(
-            field_list(&[json!({"kind": "model", "value": "sonnet"}), json!(1)]),
-            ["model:sonnet", ":"]
-        );
     }
 }

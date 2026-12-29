@@ -244,9 +244,10 @@ impl Report {
         row
     }
 
-    /// Appends `row` (with `stage`, `model`, `fallback` and any fallback `error`) to the log,
-    /// then prints the report.
-    fn emit(self, ctx: &Ctx, row: Value) -> Result<Outcome, Outcome> {
+    /// Appends `row` (with `session`, `stage`, `model`, `fallback` and any fallback `error`)
+    /// to the log, then prints the report.
+    fn emit(self, ctx: &Ctx, mut row: Value) -> Result<Outcome, Outcome> {
+        row["session"] = json!(ctx.session.id.to_string());
         let logged = log::append(self.log_row(ctx.clef.model, row), Some(&ctx.repo));
         let (code, mut out) = self.output();
         if let Err(e) = logged {

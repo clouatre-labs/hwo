@@ -187,6 +187,11 @@ impl Repo {
         Ok(Repo { root, common })
     }
 
+    /// Session id inferred from the cwd.
+    pub fn current_id(&self) -> Option<u64> {
+        infer_id(&canonical(cwd().ok()?), &self.root)
+    }
+
     pub fn session(&self, id: u64) -> Session {
         Session {
             id,
@@ -273,7 +278,7 @@ pub fn resolve(id: Option<u64>) -> Result<(Repo, Session), Outcome> {
     } else {
         format!("known sessions: {listed}; pass one with --session <id> or run `hwo session list`")
     };
-    let Some(id) = id.or_else(|| infer_id(&canonical(cwd().ok()?), &repo.root)) else {
+    let Some(id) = id.or_else(|| repo.current_id()) else {
         return Err(Outcome::fail(
             Code::Invalid,
             "no session id given and the cwd is not inside .worktrees/<id>",

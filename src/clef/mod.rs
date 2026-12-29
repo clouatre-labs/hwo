@@ -66,12 +66,16 @@ fn invalid(error: impl Into<String>, hint: impl Into<String>) -> Outcome {
 /// Every call is logged, bodies rejected with exit 2 included.
 pub fn judge(args: &JudgeArgs) -> Outcome {
     let repo = Repo::discover().ok();
+    let session = repo
+        .as_ref()
+        .and_then(Repo::current_id)
+        .map(|id| id.to_string());
     let (model, body, normalized) = match prepare(args) {
         Ok(prepared) => prepared,
         Err(outcome) => {
             if let Outcome::Fail { error, .. } = &outcome {
                 // Best effort: the `{error, hint}` stderr shape has no room for a log error.
-                let row = json!({ "stage": "judge", "rejected": error, "fallback": false });
+                let row = json!({ "stage": "judge", "session": session, "rejected": error, "fallback": false });
                 let _ = log::append(row, repo.as_ref());
             }
             return outcome;
@@ -84,13 +88,15 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
         let hint = format!(
             "shorten the judge state; the request needs {required} tokens but the model's maximum is {maximum}"
         );
-        let row = json!({ "stage": "judge", "rejected": error, "fallback": false });
+        let row =
+            json!({ "stage": "judge", "session": session, "rejected": error, "fallback": false });
         let _ = log::append(row, repo.as_ref());
         return invalid(error, hint);
     }
     let error = result.as_ref().err().map(|e| e.fallback());
     let mut row = json!({
         "stage": "judge",
+        "session": session,
         "model": model,
         "normalized": normalized,
         "fallback": result.is_err(),
