@@ -16,7 +16,11 @@ use crate::handoff::Stage;
 pub const WORDING_VERSION: u32 = 2;
 /// Minimum signed margin `p(complete) - p(incomplete)` for a soften. Issue-
 /// pinned conservative round number; a live clef-2 probe on real criteria
-/// shows wide margins (0.7643) and no recorded distributions refine it.
+/// shows wide margins (0.7643) and no recorded distributions refine it. The
+/// nearest recorded kin is a cross-image choice margin distribution (150
+/// nine-way margins, min 0.018 / median 0.9686 / p90 0.9892, bimodal; see
+/// SPEC section 8) with different semantics (choice argmax gap, not signed
+/// noul difference), so it does not calibrate this value.
 const MARGIN: f64 = 0.10;
 /// `x-gate-rules.plan_completeness.question`, verbatim.
 const QUESTION: &str = "Is every externally-observable fact in this plan either verbatim in the issue text or explicitly marked as a grounded decision?";
