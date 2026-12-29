@@ -5,7 +5,6 @@
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde::de::IntoDeserializer;
 use serde_json::{Map, Value};
 
 #[derive(Default, JsonSchema, Deserialize)]
@@ -50,15 +49,6 @@ pub struct Progress {
     relay_ready: bool,
 }
 
-// serde's externally tagged unit variants otherwise admit `{"falsified": null}`.
-fn plain_string<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(String::deserialize(d)?.into_deserializer())
-}
-
 fn non_empty<'de, D>(d: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -86,7 +76,6 @@ pub struct Fact {
     #[schemars(length(min = 1))]
     value: String,
     /// Is issue only when the value is word for word in the issue, else grounded.
-    #[serde(deserialize_with = "plain_string")]
     source: FactSource,
 }
 
@@ -108,7 +97,6 @@ pub enum NowVerdict {
 #[derive(JsonSchema, Deserialize)]
 pub struct Need {
     /// Verdict on the need.
-    #[serde(deserialize_with = "plain_string")]
     verdict: NeedVerdict,
     /// One-sentence outcome, distinct from the issue's mechanism.
     outcome: String,
@@ -121,7 +109,6 @@ pub struct Need {
 #[derive(JsonSchema, Deserialize)]
 pub struct Now {
     /// Blocked only when something outside this change must land first; a gap this change can fill is ready.
-    #[serde(deserialize_with = "plain_string")]
     verdict: NowVerdict,
     /// Repo facts the issue assumes, each marked verified or unverified.
     preconditions: Vec<String>,
@@ -316,7 +303,6 @@ pub struct Validation {
     /// Session id echoed from the orchestrator; optional.
     session_id: Option<String>,
     /// Overall verdict.
-    #[serde(deserialize_with = "plain_string")]
     verdict: CheckVerdict,
     /// Summary of the validation.
     notes: String,
