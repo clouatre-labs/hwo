@@ -85,9 +85,23 @@ pub fn decide(results: &[PageResult]) -> Verdict {
     }
 }
 
+/// The judged pages: each page's `defect` noul or error, the answers of the
+/// judged pages and the summed per-page usage `input_tokens`.
+type JudgedPages = (Vec<PageResult>, Map<String, Value>, Option<u64>);
+
+/// Sum per-page `input_tokens`: `Some(sum)` when at least one page reported usage,
+/// `None` when none did (or the call was skipped or fell back).
+fn sum_usage(sum: Option<u64>, tokens: Option<u64>) -> Option<u64> {
+    match (sum, tokens) {
+        (_, None) => sum,
+        (None, Some(t)) => Some(t),
+        (Some(s), Some(t)) => Some(s + t),
+    }
+}
+
 /// One Clef call per page screenshot, after loading every image so a bad file spends no
 /// request: each page's `defect` noul or error, and the answers of the judged pages.
-fn judge(ctx: &Ctx, pages: &[String]) -> Result<(Vec<PageResult>, Map<String, Value>), Outcome> {
+fn judge(ctx: &Ctx, pages: &[String]) -> Result<JudgedPages, Outcome> {
     let shots: Vec<_> = (pages.iter())
         .map(|p| ctx.session.dir.join(format!("shot-{}.png", slug(p))))
         .collect();
@@ -100,18 +114,20 @@ fn judge(ctx: &Ctx, pages: &[String]) -> Result<(Vec<PageResult>, Map<String, Va
         .map(|shot| clef::load_images(std::slice::from_ref(shot), ctx.clef.model))
         .collect::<Result<Vec<_>, _>>()?;
     let mut answers = Map::new();
+    let mut usage: Option<u64> = None;
     let mut results = Vec::with_capacity(pages.len());
     for (page, image) in pages.iter().zip(images) {
         let mut body = questions(page);
         body["images"] = json!(image);
-        let (noul, answer, error) =
+        let (noul, answer, input_tokens, error) =
             ctx.judged(&body, |a| a["defect"]["noul"].as_f64(), "a `defect` noul");
         if noul.is_some() {
             answers.insert(page.clone(), answer);
         }
         results.push((page.clone(), noul.ok_or_else(|| error.unwrap_or_default())));
+        usage = sum_usage(usage, input_tokens);
     }
-    Ok((results, answers))
+    Ok((results, answers, usage))
 }
 
 /// Runs `hwo gate visual`: one Clef call per `shot-<slug>.png`; no call and
@@ -119,7 +135,7 @@ fn judge(ctx: &Ctx, pages: &[String]) -> Result<(Vec<PageResult>, Map<String, Va
 pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     let plan = ctx.require(Stage::Plan)?;
     let pages: Vec<String> = serde_json::from_value(plan["visual"].clone()).unwrap_or_default();
-    let (results, answers) = judge(ctx, &pages)?;
+    let (results, answers, input_tokens) = judge(ctx, &pages)?;
     let verdict = decide(&results);
     let defect = verdict.decision == "defect";
     let errors: Vec<String> = (results.iter())
@@ -137,6 +153,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         },
         error: (!errors.is_empty()).then(|| errors.join("; ")),
         disagreement: Some(defect),
+        input_tokens,
         extra: json!({ "flagged": verdict.flagged, "noul_max": verdict.noul_max }),
     };
     if pages.is_empty() {
@@ -165,6 +182,16 @@ mod tests {
 
     fn err(page: &str) -> (String, Result<f64, String>) {
         (page.to_string(), Err("timeout".to_string()))
+    }
+
+    #[test]
+    fn sum_usage_totals_per_page_tokens() {
+        // Arrange / Act / Assert: pages are summed, never last-call-wins
+        assert_eq!(sum_usage(None, None), None);
+        assert_eq!(sum_usage(None, Some(10)), Some(10));
+        assert_eq!(sum_usage(Some(10), None), Some(10));
+        assert_eq!(sum_usage(Some(10), Some(7)), Some(17));
+        assert_eq!(sum_usage(sum_usage(Some(10), Some(7)), Some(3)), Some(20));
     }
 
     #[test]

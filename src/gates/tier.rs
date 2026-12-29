@@ -145,11 +145,11 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let subjects = subjects(ctx.issue_texts(&issues)?);
     let (proposed, files, lines) = (args.proposed, args.files, args.lines);
     // The ceiling forces `full` whatever the noul answers: skip the call.
-    let (tier, decision, min_noul, answers, error) = if ceiling_full(files, lines) {
+    let (tier, decision, min_noul, answers, input_tokens, error) = if ceiling_full(files, lines) {
         let (tier, decision) = outcome_for(proposed, Tier::Full);
-        (tier, decision, None, Value::Null, None)
+        (tier, decision, None, Value::Null, None, None)
     } else {
-        let (min_noul, answers, error) = ctx.judged(
+        let (min_noul, answers, input_tokens, error) = ctx.judged(
             &questions(&subjects, proposed, files, lines),
             |answers| parse(answers, &subjects),
             "a valid `tier_<N>` noul in [0, 1] per issue",
@@ -158,7 +158,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
             Some(noul) => decide(proposed, files, lines, noul),
             None => fallback(proposed, files, lines),
         };
-        (tier, decision, min_noul, answers, error)
+        (tier, decision, min_noul, answers, input_tokens, error)
     };
     let row = json!({
         "issue": issue_field(&issues),
@@ -178,6 +178,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         answers,
         error,
         disagreement: Some(tier != proposed),
+        input_tokens,
         extra: json!({ "tier": tier, "noul": min_noul }),
     }
     .emit(ctx, row)

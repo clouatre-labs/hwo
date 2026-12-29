@@ -172,6 +172,8 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     assert_eq!(rows[0]["model"], "clef-2");
     let error = rows[0]["error"].as_str().unwrap();
     assert!(error.contains("CLOUDFLARE_API_TOKEN"), "{error}");
+    // Assert: no usage on a fallback row, the key is absent, never null
+    assert!(rows[0].get("input_tokens").is_none());
 }
 
 /// `hwo gate tier` where the mechanical ceiling forces `full`.
@@ -219,6 +221,8 @@ fn a_mechanical_ceiling_skips_the_call_and_escalates() {
     assert_eq!(rows[0]["noul"], Value::Null);
     assert_eq!(rows[0]["fallback"], false);
     assert!(rows[0]["wording_version"].is_u64());
+    // Assert: a skipped call carries no usage, the key is absent, never null
+    assert!(rows[0].get("input_tokens").is_none());
 }
 
 #[test]
