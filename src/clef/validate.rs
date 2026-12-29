@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! Question spec validation: the zod port collecting every fault of one
-//! question as `(field path, hint)` pairs (SPEC §5).
+//! Question spec validation: collects every fault of one question as
+//! `(field path, hint)` pairs (SPEC §5).
 
 use serde_json::{Map, Value};
 
@@ -11,8 +11,8 @@ const CRITERIA_HINT: &str =
 
 use super::normalize::MAP_HINT;
 
-/// Port of the zod spec and `specRefinements`: collects every fault of one
-/// question as `(field path, hint)` pairs; `Err(vec![])` is never returned.
+/// Collects every fault of one question as `(field path, hint)` pairs;
+/// `Err(vec![])` is never returned.
 pub(super) fn validate_spec(name: &str, spec: &Value) -> Result<(), Vec<(String, String)>> {
     let fault = |field: &str, hint: &str| (field.to_string(), hint.to_string());
     let Value::Object(spec) = spec else {

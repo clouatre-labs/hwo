@@ -21,7 +21,7 @@ const TRUE_CRITERION: &str =
 /// `criteria` for the per-page `defect` noul.
 const FALSE_CRITERION: &str = "that defect is not visible on this page";
 
-/// The `gates.md` noul question for one page, verbatim.
+/// The `noul` question for one page.
 fn wording(page: &str) -> String {
     format!(
         "Does the rendering in `{page}` show a layout defect: misalignment, overlap, missing styles, or broken rendering?"
@@ -170,15 +170,21 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         let (code, out) = report.output();
         return Ok(Outcome::Report(code, out));
     }
-    let row = json!({
+    let mut row = json!({
         "issue": issue_field(&ctx.session.issues()),
         "verdict": if defect { "fail" } else { "pass" },
         "noul_max": verdict.noul_max,
         "gate_decision": verdict.gate_decision,
-        "pages": pages,
-        "flagged": verdict.flagged,
+        "pages": pages.len(),
+        "flagged": verdict.flagged.len(),
         "wording_version": WORDING_VERSION,
     });
+    let reasons: Vec<&str> = (results.iter())
+        .filter_map(|(_, r)| r.as_ref().err().map(String::as_str))
+        .collect();
+    if !reasons.is_empty() {
+        row["error"] = json!(reasons.join("; "));
+    }
     report.emit(ctx, row)
 }
 

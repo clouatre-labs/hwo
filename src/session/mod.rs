@@ -141,7 +141,6 @@ fn create(base: &str, issues: &[u64], task: Option<&str>) -> Result<Value, Outco
         add_worktree(&repo, &format!("origin/{base}"))?
     };
     exclude_worktrees(&repo)?;
-    fs::create_dir_all(&session.dir).map_err(|e| io_fail(&session.dir, &e))?;
     for (n, body) in snapshots {
         let path = session.dir.join(format!("issue-{n}.json"));
         fs::write(&path, body).map_err(|e| io_fail(&path, &e))?;

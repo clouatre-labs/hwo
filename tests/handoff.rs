@@ -100,7 +100,7 @@ fn invalid_file_hint_names_the_field_and_the_rerun() {
 }
 
 #[test]
-fn check_invalid_file_hint_names_the_file_and_the_first_field() {
+fn validate_invalid_file_hint_names_the_file_and_the_first_field() {
     // Arrange
     let (repo, logs, dir) = repo();
     let path = dir.join("01b-research-guard.json");
@@ -142,7 +142,7 @@ fn check_invalid_file_hint_names_the_file_and_the_first_field() {
 }
 
 #[test]
-fn check_names_a_missing_consumer_read_field() {
+fn validate_names_a_missing_consumer_read_field() {
     // Arrange: one case per field a later step reads; retry_instructions only on a fail.
     let scout = r#"{"recommendation":"a","conventions":[],"file_structure_summary":"s","premise":{"need":{"verdict":"sound","outcome":"o","evidence":["a"],"consumer":"c"},"now":{"verdict":"ready","preconditions":[]}},"existing_coverage":[]}"#;
     let guard = r#"{"recommendation":"a","risk_analysis":[],"warnings":[],"issue_risk":{"outcome_alternative":"none"},"implementation_constraints":[],"guard_test_gaps":[]}"#;
@@ -236,7 +236,7 @@ fn check_pass_passes_without_retry_instructions() {
 }
 
 #[test]
-fn check_missing_file_hints_to_respawn_author() {
+fn validate_missing_file_hints_to_respawn_author() {
     // Arrange
     let (repo, logs, _dir) = repo();
 
@@ -269,7 +269,28 @@ fn check_missing_file_hints_to_respawn_author() {
 }
 
 #[test]
-fn check_rejects_null_verdict_payloads_naming_the_field() {
+fn validate_creates_no_session_dir_for_a_worktree_only_session() {
+    // Arrange
+    let (repo, logs, _dir) = repo();
+    fs::create_dir_all(repo.path().join(".worktrees/42")).unwrap();
+
+    // Act
+    let output = hwo(
+        &repo,
+        &logs,
+        &["handoff", "validate", "plan", "--session", "42"],
+    )
+    .output()
+    .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stderr_json(&output)["error"], "missing");
+    assert!(!repo.path().join(".git/hwo/42").exists());
+}
+
+#[test]
+fn validate_rejects_null_verdict_payloads_naming_the_field() {
     // Arrange
     let scout = r#"{"recommendation":"a","conventions":[],"file_structure_summary":"s","premise":{"need":{"verdict":"sound","outcome":"o","evidence":["a"],"consumer":"c"},"now":{"verdict":"ready","preconditions":[]}},"existing_coverage":[]}"#;
     let cases = [
@@ -306,7 +327,7 @@ fn check_rejects_null_verdict_payloads_naming_the_field() {
 }
 
 #[test]
-fn check_unknown_session_exits_two() {
+fn validate_unknown_session_exits_two() {
     // Arrange
     let (repo, logs, _dir) = repo();
 
@@ -357,7 +378,7 @@ fn schema_prints_one_draft_2020_12_document() {
 }
 
 #[test]
-fn check_infers_session_from_worktree_cwd() {
+fn validate_infers_session_from_worktree_cwd() {
     // Arrange
     let (repo, logs, dir) = repo();
     fs::write(
@@ -401,7 +422,7 @@ fn non_numeric_session_id_exits_two() {
 }
 
 #[test]
-fn check_with_an_unusable_log_dir_leaves_output_unchanged() {
+fn validate_with_an_unusable_log_dir_leaves_output_unchanged() {
     // Arrange: HWO_LOG_DIR whose parent component is a plain file, so no
     // directory can ever be created under it.
     let (repo, logs, dir) = repo();
@@ -434,11 +455,10 @@ fn check_with_an_unusable_log_dir_leaves_output_unchanged() {
     );
 }
 
-/// Each failed-check mode and the `reason` its journal row must carry.
-/// Each failed-check mode: name, file setup, expected `reason` and exit code.
-type FailedCheckMode<'a> = (&'a str, &'a dyn Fn(&PathBuf), &'a str, i32);
+/// Each failed-validate mode: name, file setup, expected `reason` and exit code.
+type FailedValidateMode<'a> = (&'a str, &'a dyn Fn(&PathBuf), &'a str, i32);
 
-const FAILED_CHECK_MODES: &[FailedCheckMode] = &[
+const FAILED_VALIDATE_MODES: &[FailedValidateMode] = &[
     ("missing", &|_: &PathBuf| {}, "missing", 2),
     (
         "not_json",
@@ -462,8 +482,8 @@ const FAILED_CHECK_MODES: &[FailedCheckMode] = &[
 ];
 
 #[test]
-fn check_failure_rows_carry_the_reason_for_their_mode() {
-    for (name, setup, reason, code) in FAILED_CHECK_MODES {
+fn validate_failure_rows_carry_the_reason_for_their_mode() {
+    for (name, setup, reason, code) in FAILED_VALIDATE_MODES {
         // Arrange
         let (repo, logs, dir) = repo();
         setup(&dir);
