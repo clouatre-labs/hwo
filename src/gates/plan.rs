@@ -22,7 +22,7 @@ pub const WORDING_VERSION: u32 = 2;
 /// SPEC section 8) with different semantics (choice argmax gap, not signed
 /// noul difference), so it does not calibrate this value.
 const MARGIN: f64 = 0.10;
-/// `x-gate-rules.plan_completeness.question`, verbatim.
+/// The plan gate's question, verbatim from the skill's `x-gate-rules`.
 const QUESTION: &str = "Is every externally-observable fact in this plan either verbatim in the issue text or explicitly marked as a grounded decision?";
 const CHOICE: &str = "Which way does the evidence go?";
 /// `criteria` for the `facts_traceable` noul.
@@ -40,7 +40,7 @@ pub struct Args {
 }
 
 /// A fact passes iff `source` is `grounded` or `value` appears verbatim in the
-/// issue text; `facts` are entries `hwo handoff check` accepted.
+/// issue text; `facts` are entries `hwo handoff validate` accepted.
 pub fn passes(fact: &Value, issue_text: &str) -> bool {
     fact["source"] == "grounded"
         || fact["value"]
@@ -178,7 +178,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
         None => json!({"offending_facts": offending}),
     };
     Report {
-        gate: "plan_completeness",
+        gate: "plan",
         stop: decision == "rework",
         decision,
         proposal: json!(proposal),

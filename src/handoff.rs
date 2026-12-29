@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! `hwo handoff`: stage schemas (schemars), validation, atomic write (SPEC §5).
+//! `hwo handoff`: stage schemas (schemars), validation (SPEC §5).
 //!
 //! Each stage type declares the fields consumers read and the optional ones
-//! agents write; others pass through, and `write` stores the input itself, compacted.
+//! agents write; others pass through.
 
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
@@ -24,17 +24,9 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Verb {
-    /// Validate stdin and write it compact and atomically into the session dir
-    #[command(after_help = "Example: hwo handoff write plan --session 1766100000 < plan.json")]
-    Write {
-        stage: Stage,
-        /// Session id; inferred when the cwd is inside .worktrees/<id>
-        #[arg(long)]
-        session: Option<u64>,
-    },
     /// Validate a handoff file an agent wrote directly
-    #[command(after_help = "Example: hwo handoff check plan --session 1766100000")]
-    Check {
+    #[command(after_help = "Example: hwo handoff validate plan --session 1766100000")]
+    Validate {
         stage: Stage,
         /// Session id; inferred when the cwd is inside .worktrees/<id>
         #[arg(long)]
@@ -405,7 +397,8 @@ mod types {
     pub struct Validation {
         /// Session id echoed from the orchestrator; optional.
         session_id: Option<String>,
-        /// Overall verdict; PASS, PASS WITH NOTES and FAIL are stored lowercase.
+        /// Overall verdict.
+        #[serde(deserialize_with = "plain_string")]
         verdict: CheckVerdict,
         /// Summary of the validation.
         notes: String,
@@ -501,31 +494,27 @@ fn strip(schema: &mut Value) {
 }
 
 /// Validate a handoff body, which must be a JSON object, by deserializing it into
-/// the stage's type; returns it with a check verdict normalized, or the failing field
-/// as a `(path, reason)` pair (for `plan`, a non-object `external_facts` entry first),
-/// plus (for `plan`) every `PLAN_FULL_KEYS` entry still missing in the full tier, and
-/// (for a `fail` check) a blank `retry_instructions`.
-pub fn validate(stage: Stage, value: &Value) -> Result<Value, Vec<(String, String)>> {
-    let mut value = value.clone();
-    if stage == Stage::Check {
-        normalize_verdict(&mut value);
-    }
+/// the stage's type; fails with the failing field as a `(path, reason)` pair (for
+/// `plan`, a non-object `external_facts` entry first), plus (for `plan`) every
+/// `PLAN_FULL_KEYS` entry still missing in the full tier, and (for a `fail` check)
+/// a blank `retry_instructions`.
+pub fn validate(stage: Stage, value: &Value) -> Result<(), Vec<(String, String)>> {
     // serde reads a struct from a sequence, so objects are checked first.
     if !value.is_object() {
         return Err(vec![("top level".to_string(), NOT_OBJECT.to_string())]);
     }
-    let mut errors: Vec<(String, String)> = non_object_fact(stage, &value)
-        .or_else(|| deserialize_stage(stage, &value).err())
+    let mut errors: Vec<(String, String)> = non_object_fact(stage, value)
+        .or_else(|| deserialize_stage(stage, value).err())
         .into_iter()
         .collect();
     if stage == Stage::Plan {
-        errors.extend(missing_plan_keys(&value));
+        errors.extend(missing_plan_keys(value));
     }
     if stage == Stage::Check {
-        errors.extend(missing_retry_instructions(&value));
+        errors.extend(missing_retry_instructions(value));
     }
     if errors.is_empty() {
-        Ok(value)
+        Ok(())
     } else {
         Err(errors)
     }
@@ -624,17 +613,6 @@ fn join_errors(errors: &[(String, String)]) -> String {
         .join("; ")
 }
 
-/// The skill's prose forms (`PASS`, `PASS WITH NOTES`, `FAIL`) to the enum value.
-fn normalize_verdict(value: &mut Value) {
-    let canonical = match value.get("verdict").and_then(Value::as_str) {
-        Some("PASS") => "pass",
-        Some("PASS WITH NOTES") => "pass_with_notes",
-        Some("FAIL") => "fail",
-        _ => return,
-    };
-    value["verdict"] = json!(canonical);
-}
-
 /// Repo, session id and dir from `--session` or the cwd (SPEC §3), dir created if absent.
 fn session_dir(id: Option<u64>) -> Result<(session::Repo, u64, PathBuf), Outcome> {
     let (repo, session) = session::resolve(id)?;
@@ -648,14 +626,14 @@ fn session_dir(id: Option<u64>) -> Result<(session::Repo, u64, PathBuf), Outcome
     Ok((repo, session.id, session.dir))
 }
 
-/// Why a failed `handoff check` failed, on its decision-log row (SPEC §4).
+/// Why a failed `handoff validate` failed, on its decision-log row (SPEC §4).
 const REASON_MISSING: &str = "missing";
 const REASON_NOT_JSON: &str = "not_json";
 const REASON_UNREADABLE: &str = "unreadable";
 
-/// One decision-log row per `handoff check` or `handoff write` call, naming the fields
-/// the stderr hint names when invalid; `reason` names why a failed check failed, only
-/// on its row. Any log failure is swallowed so stdout, stderr and the exit code of the
+/// One decision-log row per `handoff validate` call, naming the fields the stderr
+/// hint names when invalid; `reason` names why a failed call failed, only on its
+/// row. Any log failure is swallowed so stdout, stderr and the exit code of the
 /// handoff command stay unchanged.
 fn log_handoff(
     repo: &session::Repo,
@@ -686,105 +664,18 @@ fn log_handoff(
 }
 
 /// `invalid` naming the failing field(s) and the exact rerun command.
-fn invalid(stage: Stage, verb: &str, id: u64, reason: &str) -> Outcome {
+fn invalid(stage: Stage, id: u64, reason: &str) -> Outcome {
     Outcome::fail(
         Code::Invalid,
         "invalid",
         format!(
-            "{reason}; fix it and rerun `hwo handoff {verb} {} --session {id}`",
+            "{reason}; fix it and rerun `hwo handoff validate {} --session {id}`",
             stage.name()
         ),
     )
 }
 
-/// `text` (valid JSON) without whitespace outside strings, keys in input
-/// order; a top-level `verdict` string is replaced by `verdict` when given.
-fn compact(text: &str, verdict: Option<&Value>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let (mut depth, mut string_start, mut escaped) = (0, None, false);
-    for c in text.chars() {
-        if let Some(start) = string_start {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                string_start = None;
-                if let Some(verdict) = verdict
-                    && depth == 1
-                    && out[..start].ends_with("\"verdict\":")
-                {
-                    out.truncate(start);
-                    out.push_str(&verdict.to_string());
-                }
-            }
-            continue;
-        }
-        match c {
-            '"' => string_start = Some(out.len()),
-            '{' | '[' => depth += 1,
-            '}' | ']' => depth -= 1,
-            c if c.is_ascii_whitespace() => continue,
-            _ => {}
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Write `body` to `path` through a synced temp file and `rename`.
-fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let result = File::create(&tmp)
-        .and_then(|mut file| {
-            file.write_all(body.as_bytes())
-                .and_then(|()| file.sync_all())
-        })
-        .and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn write(stage: Stage, session: Option<u64>) -> Outcome {
-    let (repo, id, dir) = match session_dir(session) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
-    };
-    let mut input = String::new();
-    if let Err(e) = io::stdin().read_to_string(&mut input) {
-        return invalid(stage, "write", id, &format!("stdin is unreadable: {e}"));
-    }
-    let value: Value = match serde_json::from_str(&input) {
-        Ok(value) => value,
-        Err(e) => {
-            log_handoff(&repo, stage, id, false, &[], None);
-            return invalid(stage, "write", id, &format!("stdin is not JSON: {e}"));
-        }
-    };
-    let valid = match validate(stage, &value) {
-        Ok(valid) => valid,
-        Err(errors) => {
-            log_handoff(&repo, stage, id, false, &paths(&errors), None);
-            return invalid(stage, "write", id, &join_errors(&errors));
-        }
-    };
-    let verdict = valid.get("verdict").filter(|_| stage == Stage::Check);
-    let path = dir.join(stage.file());
-    if let Err(e) = write_atomic(&path, &compact(&input, verdict)) {
-        return Outcome::fail(
-            Code::Unavailable,
-            format!("cannot write {}: {e}", path.display()),
-            "check permissions and free space in the session dir",
-        );
-    }
-    log_handoff(&repo, stage, id, true, &[], None);
-    report(&path, stage)
-}
-
-fn check(stage: Stage, session: Option<u64>) -> Outcome {
+fn validate_file(stage: Stage, session: Option<u64>) -> Outcome {
     let (repo, id, dir) = match session_dir(session) {
         Ok(found) => found,
         Err(outcome) => return outcome,
@@ -814,14 +705,14 @@ fn check(stage: Stage, session: Option<u64>) -> Outcome {
     }
 }
 
-/// The `stage` handoff in session `id`'s `dir`, as `hwo handoff check` validates it;
+/// The `stage` handoff in session `id`'s `dir`, as `hwo handoff validate` validates it;
 /// `None` when absent. Shared with the gates so both report the same errors.
 pub fn read(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Outcome> {
     validated(stage, dir, id).map_err(|(outcome, _fields)| outcome)
 }
 
-/// `read`'s and `check`'s shared file read, parse and validate: the value, or the
-/// `check`-invalid `Outcome` alongside the failing field paths to log (empty for a
+/// `read`'s and `validate_file`'s shared file read, parse and validate: the value,
+/// or the `invalid` `Outcome` alongside the failing field paths to log (empty for a
 /// file that is not JSON; `None` for an unreadable file, an environment failure).
 type Failure = (Outcome, Option<Vec<String>>);
 fn validated(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Failure> {
@@ -837,13 +728,13 @@ fn validated(stage: Stage, dir: &Path, id: u64) -> Result<Option<Value>, Failure
     };
     let (reason, fields) = match serde_json::from_str(&text) {
         Ok(value) => match validate(stage, &value) {
-            Ok(_) => return Ok(Some(value)),
+            Ok(()) => return Ok(Some(value)),
             Err(errors) => (join_errors(&errors), paths(&errors)),
         },
         Err(e) => (format!("file is not JSON: {e}"), Vec::new()),
     };
     let reason = format!("{}: {reason}", path.display());
-    Err((invalid(stage, "check", id, &reason), Some(fields)))
+    Err((invalid(stage, id, &reason), Some(fields)))
 }
 
 /// The failing field paths of `validate`'s errors, in order.
@@ -870,8 +761,7 @@ fn report(path: &Path, stage: Stage) -> Outcome {
 
 pub fn run(args: Args) -> Outcome {
     match args.verb {
-        Verb::Write { stage, session } => write(stage, session),
-        Verb::Check { stage, session } => check(stage, session),
+        Verb::Validate { stage, session } => validate_file(stage, session),
         Verb::Schema { stage } => Outcome::Report(Code::Ok, schema(stage)),
     }
 }
@@ -919,7 +809,7 @@ mod tests {
             let out = validate(*stage, &input);
 
             // Assert
-            assert_eq!(out, Ok(input), "{}", stage.name());
+            assert_eq!(out, Ok(()), "{}", stage.name());
         }
     }
 
@@ -957,8 +847,8 @@ mod tests {
             ),
             (
                 Stage::Check,
-                |v| v["verdict"] = json!("PASS (medium tier)"),
-                "verdict: unknown variant `PASS (medium tier)`",
+                |v| v["verdict"] = json!("PASS"),
+                "verdict: unknown variant `PASS`",
             ),
         ];
         for (stage, break_it, expected) in cases {
@@ -1030,29 +920,29 @@ mod tests {
         let out = validate(Stage::Plan, &input);
 
         // Assert
-        assert_eq!(out, Ok(input));
+        assert_eq!(out, Ok(()));
     }
 
     #[test]
-    fn uppercase_check_verdicts_normalize_to_the_enum_value() {
-        for (prose, value) in [
-            ("PASS", "pass"),
-            ("PASS WITH NOTES", "pass_with_notes"),
-            ("FAIL", "fail"),
-        ] {
-            // Arrange
-            let mut input = minimal(Stage::Check);
-            input["verdict"] = json!(prose);
-            if value == "fail" {
-                input["retry_instructions"] = json!("redo the failed check");
-            }
+    fn check_verdict_accepts_only_its_three_strings() {
+        // Arrange
+        let mut input = minimal(Stage::Check);
+        input["retry_instructions"] = json!("redo the failed check");
 
-            // Act
-            let out = validate(Stage::Check, &input).unwrap();
-
-            // Assert
-            assert_eq!(out["verdict"], value);
+        // Act / Assert
+        for verdict in ["pass", "pass_with_notes", "fail"] {
+            input["verdict"] = json!(verdict);
+            assert_eq!(validate(Stage::Check, &input), Ok(()), "{verdict}");
         }
+
+        // Arrange: the externally tagged form of a unit variant.
+        input["verdict"] = json!({"fail": null});
+
+        // Act
+        let err = join_errors(&validate(Stage::Check, &input).unwrap_err());
+
+        // Assert
+        assert!(err.starts_with("verdict: invalid type: map"), "{err}");
     }
 
     #[test]
@@ -1114,7 +1004,7 @@ mod tests {
         let out = validate(Stage::Plan, &input);
 
         // Assert
-        assert_eq!(out, Ok(input));
+        assert_eq!(out, Ok(()));
     }
 
     #[test]
@@ -1132,30 +1022,6 @@ mod tests {
         for key in PLAN_FULL_KEYS.iter().filter(|k| **k != "external_facts") {
             assert!(err.contains(&format!("{key}: missing")), "{key}: {err}");
         }
-    }
-
-    #[test]
-    fn compact_keeps_order_nulls_and_string_whitespace() {
-        // Arrange
-        let text = "{\n  \"z\": null,\n  \"a\": \"x \\\" y\",\n  \"verdict\": \"PASS\"\n}\n";
-
-        // Act
-        let out = compact(text, Some(&json!("pass")));
-
-        // Assert
-        assert_eq!(out, r#"{"z":null,"a":"x \" y","verdict":"pass"}"#);
-    }
-
-    #[test]
-    fn compact_leaves_nested_verdicts_alone() {
-        // Arrange
-        let text = r#"{"checks": [{"verdict": "PASS"}], "verdict": "FAIL"}"#;
-
-        // Act
-        let out = compact(text, Some(&json!("fail")));
-
-        // Assert
-        assert_eq!(out, r#"{"checks":[{"verdict":"PASS"}],"verdict":"fail"}"#);
     }
 
     /// A stage, how to drop one of its consumer-read required fields, and the
@@ -1215,7 +1081,7 @@ mod tests {
         let input = minimal(Stage::Check);
 
         // Act / Assert
-        assert_eq!(validate(Stage::Check, &input), Ok(input.clone()));
+        assert_eq!(validate(Stage::Check, &input), Ok(()));
 
         // Arrange: the same body with verdict `fail` and the field absent, null, blank.
         let mut fail = minimal(Stage::Check);
@@ -1236,7 +1102,7 @@ mod tests {
         actionable["retry_instructions"] = json!("add the missing regression test");
 
         // Act / Assert
-        assert_eq!(validate(Stage::Check, &actionable), Ok(actionable));
+        assert_eq!(validate(Stage::Check, &actionable), Ok(()));
     }
 
     #[test]
@@ -1297,7 +1163,7 @@ mod tests {
 
         // Act / Assert
         for (stage, body) in cases {
-            assert_eq!(validate(stage, &body), Ok(body), "{}", stage.name());
+            assert_eq!(validate(stage, &body), Ok(()), "{}", stage.name());
         }
     }
 

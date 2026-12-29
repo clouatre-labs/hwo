@@ -31,8 +31,9 @@ $ hwo session new --task "Add a --json flag to list"
 {"branch":"feat/session-1797772869","dir":"~/app/.git/hwo/1797772869","issues":[],"session":"1797772869","worktree":"~/app/.worktrees/1797772869"}
 
 $ cd ~/app/.worktrees/1797772869
-$ echo '{"summary":"Add --json","files_changed":["src/list.rs"]}' | hwo handoff write build
-{"error":"invalid","hint":"test_results: missing; fix it and rerun `hwo handoff write build --session 1797772869`"}   # exit 2
+$ echo '{"summary":"Add --json","files_changed":["src/list.rs"]}' > ~/app/.git/hwo/1797772869/03-build.json
+$ hwo handoff validate build
+{"error":"invalid","hint":"~/app/.git/hwo/1797772869/03-build.json: test_results: missing; fix it and rerun `hwo handoff validate build --session 1797772869`"}   # exit 2
 
 $ hwo gate tier --proposed simple --files 1 --lines 20
 {...,"decision":"confirm","disagreement":false,"fallback":false,"gate":"tier",...,"tier":"simple"}   # exit 0
