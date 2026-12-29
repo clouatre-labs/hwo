@@ -161,8 +161,8 @@ One binary crate, no async.
 ```text
 src/main.rs        clap derive, JSON output, exit codes
 src/git.rs         std::process::Command wrappers for git and gh
-src/session.rs     create, resume, list, delete
-src/handoff.rs     stage schemas (schemars), validation
+src/session/       run, create, resume, list (mod.rs); repository and session resolution (repo.rs), worktree lock (lock.rs), delete and its refusals (delete.rs)
+src/handoff/       run, stages, the validate and schema verbs (mod.rs); stage types (types.rs), schemas and body validation (validate.rs)
 src/clef/          judge command, model selection, body cap (mod.rs); normalization (normalize.rs), spec validation (validate.rs), images (images.rs), request, retry, redaction (client.rs)
 src/log.rs         jsonl append
 src/gates/mod.rs   shared gate plumbing: session, issue text, validated handoff loader, ask/parse/fallback, report
