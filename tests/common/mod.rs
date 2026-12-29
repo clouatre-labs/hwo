@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
+#![allow(dead_code)]
+
 use std::fs;
 use std::process::Command as Std;
 
@@ -34,9 +36,6 @@ pub fn repo(facts: Value) -> (TempDir, TempDir) {
 }
 
 /// `hwo gate plan` offline, logging into `logs`.
-// Used only by the gate_plan binary, not the gate_plan_corpus binary; shared
-// because both binaries compile this module.
-#[allow(dead_code)]
 pub fn gate(repo: &TempDir, logs: &TempDir) -> (Option<i32>, Value, Vec<Value>) {
     let output = Command::cargo_bin("hwo")
         .unwrap()
@@ -60,15 +59,14 @@ pub fn gate(repo: &TempDir, logs: &TempDir) -> (Option<i32>, Value, Vec<Value>) 
     )
 }
 
-/// `hwo gate plan` against a mocked judge API, logging into `logs`.
-pub fn gate_with_mock(repo: &TempDir, logs: &TempDir, answers: &Value) -> (Option<i32>, Value) {
+/// Base URL of a mocked judge API that answers every request with `answers`.
+pub fn mock_api(answers: &Value) -> String {
     use std::io::{Read, Write};
     let payload = json!({"success": true, "errors": [],
         "result": {"answers": answers, "model": "clef-2", "usage": {}}})
     .to_string();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let payload = payload.clone();
     std::thread::spawn(move || {
         while let Ok((mut sock, _)) = listener.accept() {
             let body = payload.as_bytes();
@@ -87,11 +85,16 @@ pub fn gate_with_mock(repo: &TempDir, logs: &TempDir, answers: &Value) -> (Optio
             }
         }
     });
+    format!("http://{addr}")
+}
+
+/// `hwo gate plan` against a mocked judge API, logging into `logs`.
+pub fn gate_with_mock(repo: &TempDir, logs: &TempDir, answers: &Value) -> (Option<i32>, Value) {
     let output = Command::cargo_bin("hwo")
         .unwrap()
         .current_dir(repo.path())
         .args(["gate", "plan", "--session", ID])
-        .env("HWO_API_BASE", format!("http://{addr}"))
+        .env("HWO_API_BASE", mock_api(answers))
         .env("CLOUDFLARE_API_TOKEN", "test-token")
         .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
         .env("HWO_LOG_DIR", logs.path())

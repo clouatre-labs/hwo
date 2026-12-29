@@ -196,7 +196,7 @@ mod types {
         verdict: NeedVerdict,
         /// One-sentence outcome, distinct from the issue's mechanism.
         outcome: String,
-        /// File:line or issue references backing the verdict.
+        /// Each item gives the location and what it shows, for example: src/cli.rs:40: the json flag is already parsed.
         evidence: Vec<String>,
         /// Who or what consumes the outcome; unstated fails the premise gate.
         consumer: String,
@@ -204,7 +204,7 @@ mod types {
 
     #[derive(JsonSchema, Deserialize)]
     pub struct Now {
-        /// Verdict on readiness.
+        /// Blocked only when something outside this change must land first; a gap this change can fill is ready.
         #[serde(deserialize_with = "now_verdict")]
         verdict: NowVerdict,
         /// Repo facts the issue assumes, each marked verified or unverified.
