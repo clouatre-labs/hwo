@@ -230,12 +230,15 @@ impl Report {
     }
 
     /// The log row for this report: `stage`, `model`, `fallback`, any fallback
-    /// `error`, and `input_tokens` as an integer only when the call carried usage.
+    /// `error` (unless the row has its own), and `input_tokens` as an integer only
+    /// when the call carried usage.
     fn log_row(&self, model: &str, mut row: Value) -> Value {
         row["stage"] = json!(self.gate);
         row["model"] = json!(model);
         row["fallback"] = json!(self.error.is_some());
-        if let Some(error) = &self.error {
+        if let Some(error) = &self.error
+            && row["error"].is_null()
+        {
             row["error"] = json!(error);
         }
         if let Some(input_tokens) = self.input_tokens {
@@ -244,8 +247,8 @@ impl Report {
         row
     }
 
-    /// Appends `row` (with `session`, `stage`, `model`, `fallback` and any fallback `error`)
-    /// to the log, then prints the report.
+    /// Appends `row` (with `session`, `stage`, `model`, `fallback` and any fallback
+    /// `error`, unless the row has its own) to the log, then prints the report.
     fn emit(self, ctx: &Ctx, mut row: Value) -> Result<Outcome, Outcome> {
         row["session"] = json!(ctx.session.id.to_string());
         let logged = log::append(self.log_row(ctx.clef.model, row), Some(&ctx.repo));

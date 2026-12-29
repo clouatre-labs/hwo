@@ -92,6 +92,14 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
     assert_eq!(rows[0]["session"], ID);
     assert_eq!(rows[0]["gate_decision"], "skip");
     assert_eq!(rows[0]["issue"], 11);
+    assert_eq!(rows[0]["pages"], 2);
+    assert_eq!(rows[0]["flagged"], 0);
+    let logged = rows[0]["error"].as_str().unwrap();
+    let printed = report["error"].as_str().unwrap();
+    for page in ["home", "/settings"] {
+        assert!(!logged.contains(page), "{logged}");
+        assert!(printed.contains(&format!("{page}: ")), "{printed}");
+    }
 }
 
 #[test]

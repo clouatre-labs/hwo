@@ -117,10 +117,9 @@ fn outcome_for(proposed: Tier, target: Tier) -> (Tier, &'static str) {
     (target, decision)
 }
 
-/// Binary decision with mechanical ceiling (`files > 1 || lines >= 50`) and
-/// strict `simple` threshold (`min_noul >= 0.75`).
-pub fn decide(proposed: Tier, files: u64, lines: u64, min_noul: f64) -> (Tier, &'static str) {
-    let target = if !ceiling_full(files, lines) && min_noul >= SIMPLE_THRESHOLD {
+/// Binary decision under the ceiling: strict `simple` threshold (`min_noul >= 0.75`).
+pub fn decide(proposed: Tier, min_noul: f64) -> (Tier, &'static str) {
+    let target = if min_noul >= SIMPLE_THRESHOLD {
         Tier::Simple
     } else {
         Tier::Full
@@ -128,18 +127,7 @@ pub fn decide(proposed: Tier, files: u64, lines: u64, min_noul: f64) -> (Tier, &
     outcome_for(proposed, target)
 }
 
-/// Fallback: the proposal stands, escalated to `full` when the evidence exceeds
-/// the simple tier's single-file <50 lines ceiling.
-pub fn fallback(proposed: Tier, files: u64, lines: u64) -> (Tier, &'static str) {
-    let target = if ceiling_full(files, lines) {
-        Tier::Full
-    } else {
-        proposed
-    };
-    outcome_for(proposed, target)
-}
-
-/// Runs `hwo gate tier`: one Clef `noul` call, else mechanical fallback.
+/// Runs `hwo gate tier`: one Clef `noul` call under the ceiling; on fallback the proposal stands.
 pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
     let issues = ctx.issues(&args.issues);
     let subjects = subjects(ctx.issue_texts(&issues)?);
@@ -155,8 +143,8 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<Outcome, Outcome> {
             "a valid `tier_<N>` noul in [0, 1] per issue",
         );
         let (tier, decision) = match min_noul {
-            Some(noul) => decide(proposed, files, lines, noul),
-            None => fallback(proposed, files, lines),
+            Some(noul) => decide(proposed, noul),
+            None => (proposed, "confirm"),
         };
         (tier, decision, min_noul, answers, input_tokens, error)
     };
@@ -189,13 +177,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn threshold_and_mechanical_ceiling_route_simple_vs_full() {
+    fn threshold_routes_simple_vs_full() {
         // Arrange / Act / Assert
-        assert_eq!(decide(Tier::Simple, 1, 10, 0.75), (Tier::Simple, "confirm"));
-        assert_eq!(decide(Tier::Full, 1, 49, 0.90), (Tier::Simple, "demote"));
-        assert_eq!(decide(Tier::Simple, 1, 10, 0.749), (Tier::Full, "escalate"));
-        assert_eq!(decide(Tier::Simple, 2, 10, 0.99), (Tier::Full, "escalate"));
-        assert_eq!(decide(Tier::Simple, 1, 50, 0.99), (Tier::Full, "escalate"));
+        assert_eq!(decide(Tier::Simple, 0.75), (Tier::Simple, "confirm"));
+        assert_eq!(decide(Tier::Full, 0.90), (Tier::Simple, "demote"));
+        assert_eq!(decide(Tier::Simple, 0.749), (Tier::Full, "escalate"));
     }
 
     #[test]
@@ -223,11 +209,10 @@ mod tests {
     }
 
     #[test]
-    fn fallback_keeps_proposal_within_ceiling_and_escalates_above() {
+    fn ceiling_forces_full_above_one_file_or_49_lines() {
         // Arrange / Act / Assert
-        assert_eq!(fallback(Tier::Simple, 1, 49), (Tier::Simple, "confirm"));
-        assert_eq!(fallback(Tier::Simple, 1, 50), (Tier::Full, "escalate"));
-        assert_eq!(fallback(Tier::Simple, 2, 10), (Tier::Full, "escalate"));
-        assert_eq!(fallback(Tier::Full, 3, 40), (Tier::Full, "confirm"));
+        assert!(!ceiling_full(1, 49));
+        assert!(ceiling_full(1, 50));
+        assert!(ceiling_full(2, 10));
     }
 }

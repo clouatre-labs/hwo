@@ -179,6 +179,23 @@ fn missing_credentials_fall_back_and_log_one_coder_row() {
     assert!(rows[0].get("input_tokens").is_none());
 }
 
+#[test]
+fn a_fallback_under_the_ceiling_keeps_a_simple_proposal() {
+    // Arrange
+    let (repo, logs) = repo();
+    let args = ["--proposed", "simple", "--files", "1", "--lines", "40"];
+
+    // Act
+    let output = tier(&repo, &logs, &args).output().unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["decision"], "confirm");
+    assert_eq!(report["tier"], "simple");
+    assert_eq!(report["fallback"], true);
+}
+
 /// `hwo gate tier` where the mechanical ceiling forces `full`.
 fn tier_ceiling(repo: &TempDir, logs: &TempDir) -> Command {
     tier(
@@ -380,7 +397,7 @@ fn a_blocked_scout_stops_without_a_request() {
 }
 
 #[test]
-fn premise_fallback_proceeds_on_a_sound_scout() {
+fn a_sound_scout_skips_the_call_and_proceeds() {
     // Arrange
     let (repo, logs) = repo();
 

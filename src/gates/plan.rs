@@ -59,7 +59,7 @@ pub fn propose(facts: &[Value], issue_text: &str) -> (&'static str, Vec<Value>) 
     (proposal, offending)
 }
 
-/// The `gates.md` request: `{state, questions}`.
+/// The request: `{state, questions}`.
 pub fn questions(issue_text: &str, facts: &[Value], proposal: &str) -> Value {
     json!({
         "state": {

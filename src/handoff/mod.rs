@@ -8,7 +8,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -88,19 +88,6 @@ mod validate;
 
 use validate::{join_errors, schema, validate};
 
-/// Repo, session id and dir from `--session` or the cwd (SPEC §3), dir created if absent.
-fn session_dir(id: Option<u64>) -> Result<(session::Repo, u64, PathBuf), Outcome> {
-    let (repo, session) = session::resolve(id)?;
-    fs::create_dir_all(&session.dir).map_err(|e| {
-        Outcome::fail(
-            Code::Unavailable,
-            format!("cannot create {}: {e}", session.dir.display()),
-            "check permissions on the git common dir",
-        )
-    })?;
-    Ok((repo, session.id, session.dir))
-}
-
 /// Why a failed `handoff validate` failed, on its decision-log row (SPEC §4).
 const REASON_MISSING: &str = "missing";
 const REASON_NOT_JSON: &str = "not_json";
@@ -151,7 +138,7 @@ fn invalid(stage: Stage, id: u64, reason: &str) -> Outcome {
 }
 
 fn validate_file(stage: Stage, session: Option<u64>) -> Outcome {
-    let (repo, id, dir) = match session_dir(session) {
+    let (repo, session::Session { id, dir, .. }) = match session::resolve(session) {
         Ok(found) => found,
         Err(outcome) => return outcome,
     };
