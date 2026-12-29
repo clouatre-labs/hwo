@@ -13,11 +13,15 @@ use super::{Ctx, Report, issue_field};
 use crate::{Code, Outcome, handoff::Stage};
 
 /// Version of the question wording below; bump on any text change.
-pub const WORDING_VERSION: u32 = 3;
+pub const WORDING_VERSION: u32 = 4;
 /// `x-gate-rules.stop_threshold`.
 const STOP_THRESHOLD: f64 = 0.3;
 /// `x-gate-rules.question`, verbatim.
 const QUESTION: &str = "Is the issue's premise consistent with this evidence?";
+/// `criteria` for the `premise_consistent` noul.
+const TRUE_CRITERION: &str = "the issue's premise is consistent with the cited evidence";
+/// `criteria` for the `premise_consistent` noul.
+const FALSE_CRITERION: &str = "the evidence contradicts the premise or does not bear on it";
 /// `issue_risk` when GUARD did not run.
 const NONE_FOUND: &str = "none found";
 
@@ -79,7 +83,11 @@ pub fn questions(scout: &Value, guard: Option<&Value>, issue_ask: &str) -> Value
             "issue_risk": issue_risk,
         },
         "questions": {
-            "premise_consistent": { "type": "noul", "instructions": QUESTION },
+            "premise_consistent": {
+                "type": "noul",
+                "instructions": QUESTION,
+                "criteria": { "true": TRUE_CRITERION, "false": FALSE_CRITERION },
+            }
         }
     })
 }
@@ -266,6 +274,11 @@ mod tests {
         assert_eq!(without["state"]["issue_risk"], "none found");
         let q = &with_guard["questions"];
         assert_eq!(q["premise_consistent"]["instructions"], QUESTION);
+        assert_eq!(q["premise_consistent"]["criteria"]["true"], TRUE_CRITERION);
+        assert_eq!(
+            q["premise_consistent"]["criteria"]["false"],
+            FALSE_CRITERION
+        );
         assert_eq!(q.as_object().unwrap().len(), 1);
         assert!(q.get("direction").is_none());
     }

@@ -13,7 +13,7 @@ use crate::Outcome;
 use crate::handoff::Stage;
 
 /// Version of the question wording below; bump on any text change.
-pub const WORDING_VERSION: u32 = 1;
+pub const WORDING_VERSION: u32 = 2;
 /// Minimum signed margin `p(complete) - p(incomplete)` for a soften. Issue-
 /// pinned conservative round number; a live clef-2 probe on real criteria
 /// shows wide margins (0.7643) and no recorded distributions refine it.
@@ -21,6 +21,11 @@ const MARGIN: f64 = 0.10;
 /// `x-gate-rules.plan_completeness.question`, verbatim.
 const QUESTION: &str = "Is every externally-observable fact in this plan either verbatim in the issue text or explicitly marked as a grounded decision?";
 const CHOICE: &str = "Which way does the evidence go?";
+/// `criteria` for the `facts_traceable` noul.
+const TRUE_CRITERION: &str =
+    "every externally-observable fact passes the fact rule stated in `instructions`";
+/// `criteria` for the `facts_traceable` noul.
+const FALSE_CRITERION: &str = "at least one fact fails it";
 const COMPLETE: &str = "every fact passes the fact_rule";
 const INCOMPLETE: &str = "at least one fact fails";
 #[derive(clap::Args)]
@@ -67,7 +72,11 @@ pub fn questions(issue_text: &str, facts: &[Value], proposal: &str) -> Value {
             "mechanical_proposal": proposal,
         },
         "questions": {
-            "facts_traceable": { "type": "noul", "instructions": QUESTION },
+            "facts_traceable": {
+                "type": "noul",
+                "instructions": QUESTION,
+                "criteria": { "true": TRUE_CRITERION, "false": FALSE_CRITERION },
+            },
             "completeness": {
                 "type": "choice",
                 "instructions": CHOICE,
@@ -349,6 +358,14 @@ mod tests {
         assert_eq!(
             body["questions"]["facts_traceable"]["instructions"],
             QUESTION
+        );
+        assert_eq!(
+            body["questions"]["facts_traceable"]["criteria"]["true"],
+            TRUE_CRITERION
+        );
+        assert_eq!(
+            body["questions"]["facts_traceable"]["criteria"]["false"],
+            FALSE_CRITERION
         );
         let choice = &body["questions"]["completeness"];
         assert_eq!(choice["type"], "choice");
