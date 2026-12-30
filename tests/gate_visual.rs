@@ -59,7 +59,7 @@ fn log_rows(logs: &TempDir) -> Vec<Value> {
 }
 
 #[test]
-fn missing_credentials_fall_back_to_pass_and_log_one_row() {
+fn missing_credentials_recheck_and_log_one_row() {
     // Arrange
     let (repo, dir, logs) = repo(&["home", "/settings"]);
     fs::write(dir.join("shot-home.png"), PNG).unwrap();
@@ -69,10 +69,10 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
     let output = visual(&repo, &logs).output().unwrap();
 
     // Assert
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["gate"], "visual");
-    assert_eq!(report["decision"], "pass");
+    assert_eq!(report["decision"], "recheck");
     assert_eq!(report["fallback"], true);
     assert_eq!(report["proposal"], json!(["home", "/settings"]));
     let rows = log_rows(&logs);
@@ -92,7 +92,8 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
     }
     assert_eq!(rows[0]["stage"], "visual");
     assert_eq!(rows[0]["session"], ID);
-    assert_eq!(rows[0]["gate_decision"], "skip");
+    assert_eq!(rows[0]["verdict"], "recheck");
+    assert_eq!(rows[0]["gate_decision"], "recheck");
     assert_eq!(rows[0]["issue"], 11);
     assert_eq!(rows[0]["pages"], 2);
     assert_eq!(rows[0]["flagged"], 0);
@@ -102,6 +103,29 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
         assert!(!logged.contains(page), "{logged}");
         assert!(printed.contains(&format!("{page}: ")), "{printed}");
     }
+}
+
+#[test]
+fn an_out_of_range_noul_is_no_answer_and_rechecks() {
+    // Arrange
+    let (repo, dir, logs) = repo(&["home"]);
+    fs::write(dir.join("shot-home.png"), PNG).unwrap();
+    let base = common::mock_api(&json!({"defect": {"noul": -0.3}}));
+
+    // Act
+    let output = visual(&repo, &logs)
+        .env("HWO_API_BASE", base)
+        .env("CLOUDFLARE_API_TOKEN", "test-token")
+        .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["decision"], "recheck");
+    assert_eq!(report["fallback"], true);
+    assert_eq!(report["error"], "home: answer lacks a valid `defect` noul");
 }
 
 #[test]
