@@ -23,7 +23,7 @@ use crate::{Code, Outcome, log};
 use normalize::normalize_body;
 
 const DEFAULT_MODEL: &str = "clef-2";
-/// The fix for every question fault, found here or by the API.
+/// The question shapes: the fix for a fault found here, a reminder on an API rejection.
 const SHAPE: &str = r#"send questions as {name: question}, no "/" in a name; a question is {"type": "noul", "instructions": "...", "criteria": {"true": "...", "false": "..."} (optional)}, {"type": "choice", "instructions": "...", "criteria": {option: description}} or {"type": "score", "instructions": "...", "criteria": [level descriptions, lowest first]}, no other fields; on "No route for that URI" check --model or HWO_MODEL"#;
 
 #[derive(clap::Args)]
@@ -82,7 +82,7 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
         text,
     }) = &result
     {
-        return rejected(invalid(text, SHAPE));
+        return rejected(invalid(text, format!("fix what `error` names; {SHAPE}")));
     }
     let mut row = json!({
         "stage": "judge",
