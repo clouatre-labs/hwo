@@ -27,16 +27,14 @@ const DEFAULT_MODEL: &str = "clef-2";
 const SHAPE: &str = r#"send questions as {name: question}, no "/" in a name; a question is {"type": "noul", "instructions": "...", "criteria": {"true": "...", "false": "..."} (optional)}, {"type": "choice", "instructions": "...", "criteria": {option: description}} or {"type": "score", "instructions": "...", "criteria": [level descriptions, lowest first]}, no other fields; on "No route for that URI" check --model or HWO_MODEL"#;
 
 #[derive(clap::Args)]
-#[command(
-    after_help = "Images: when each image needs its own answer, send one image per request; with many \
-images in one request, Clef can answer from the wrong one. To compare images, ask one choice \
-question across them, with a \"none\" option.\n\n\
-Questions: a map of name to {type, instructions, criteria}. No other fields.\n\
-  noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}\n\
-  choice  pick one; criteria required: {option: description}\n\
-  score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first\n\n\
-Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\",\"criteria\":{\"true\":\"a case that worked now fails, such as an off-by-one index\",\"false\":\"behavior is as intended, such as a renamed variable\"}},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}},\"impact\":{\"type\":\"score\",\"instructions\":\"How severe is the impact?\",\"criteria\":[\"minor\",\"major\"]}}}' | hwo judge -"
-)]
+#[command(after_help = r#"Questions: {name: {type, instructions, criteria}}
+  noul    probability of yes; criteria optional: {"true": "...", "false": "..."}
+  choice  one option; criteria: {option: description}
+  score   a level; criteria: [level descriptions, lowest first]
+
+Send one image per request when each needs its own answer: Clef can mix up images.
+
+Example: echo '{"state":{"diff":"+1 line"},"questions":{"is_bug":{"type":"noul","instructions":"Is this a defect?","criteria":{"true":"a case that worked now fails","false":"an intended change, such as a rename"}},"lang":{"type":"choice","instructions":"Which language?","criteria":{"rust":"written in Rust","go":"written in Go"}},"impact":{"type":"score","instructions":"How severe?","criteria":["minor","major"]}}}' | hwo judge -"#)]
 pub struct JudgeArgs {
     /// Body `{state, questions}` as a JSON file, or `-` for stdin (default)
     input: Option<PathBuf>,

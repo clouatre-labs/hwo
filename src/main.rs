@@ -108,7 +108,7 @@ enum Noun {
     /// Clef decision gates (e.g. `hwo gate tier --proposed simple --files 2 --lines 40`)
     #[command(after_help = "Example: hwo gate tier --proposed simple --files 2 --lines 40")]
     Gate(gates::Args),
-    /// Raw Clef passthrough (e.g. `hwo judge question.json`)
+    /// Typed Clef answers about any state (e.g. `hwo judge question.json`)
     Judge(clef::JudgeArgs),
 }
 

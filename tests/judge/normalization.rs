@@ -126,29 +126,23 @@ mod tests {
         );
     }
 
-    /// `judge --help` shows the choice example with its criteria mapping.
     #[test]
-    fn judge_help_contains_choice_criteria_example() {
-        // Arrange / Act / Assert
+    fn judge_help_shows_the_shape_of_each_question_type() {
+        // Arrange / Act
         let help = judge_help();
-        assert!(help.contains("criteria"), "{help}");
-        assert!(help.contains("choice"), "{help}");
-    }
 
-    #[test]
-    fn judge_help_contains_the_question_shape_rules() {
-        // Arrange / Act / Assert
-        let help = judge_help();
-        let rules = [
-            "Questions: a map of name to {type, instructions, criteria}. No other fields.",
-            "noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}",
-            "choice  pick one; criteria required: {option: description}",
-            "score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first",
-        ];
-        for rule in rules {
-            assert!(help.contains(rule), "{help}\nlacks: {rule}");
+        // Assert
+        for (kind, criteria) in [
+            ("noul", r#"optional: {"true": "...", "false": "..."}"#),
+            ("choice", "{option: description}"),
+            ("score", "[level descriptions, lowest first]"),
+        ] {
+            let mut lines = help.lines().map(str::trim_start);
+            assert!(
+                lines.any(|l| l.starts_with(kind) && l.ends_with(criteria)),
+                "{help}\nlacks: {kind}"
+            );
         }
-        assert!(help.contains("| hwo judge -"), "{help}");
     }
 
     #[test]
