@@ -28,8 +28,9 @@ const SHAPE: &str = r#"send questions as {name: question}, no "/" in a name; a q
 
 #[derive(clap::Args)]
 #[command(
-    after_help = "Third-party reports describe clef-2 as order-sensitive across images; \
-add a \"none\" option to any choice across images as a precaution.\n\n\
+    after_help = "Images: when each image needs its own answer, send one image per request; with many \
+images in one request, Clef can answer from the wrong one. To compare images, ask one choice \
+question across them, with a \"none\" option.\n\n\
 Questions: a map of name to {type, instructions, criteria}. No other fields.\n\
   noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}\n\
   choice  pick one; criteria required: {option: description}\n\
