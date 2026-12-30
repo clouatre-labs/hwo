@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command as Std;
@@ -100,6 +102,37 @@ fn missing_credentials_fall_back_to_pass_and_log_one_row() {
         assert!(!logged.contains(page), "{logged}");
         assert!(printed.contains(&format!("{page}: ")), "{printed}");
     }
+}
+
+#[test]
+fn a_screenshot_the_api_rejects_exits_two_and_logs_one_row() {
+    // Arrange
+    let (repo, dir, logs) = repo(&["/settings"]);
+    fs::write(dir.join("shot-settings.png"), PNG).unwrap();
+    let payload = json!({"success": false, "errors": [{"message": "image is too large"}]});
+    let base = common::mock_response("422 Unprocessable Entity", &payload);
+
+    // Act
+    let output = visual(&repo, &logs)
+        .env("HWO_API_BASE", base)
+        .env("CLOUDFLARE_API_TOKEN", "test-token")
+        .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(err["error"], "/settings: image is too large (HTTP 422)");
+    assert!(err["hint"].as_str().unwrap().contains("recapture"));
+    let rows = log_rows(&logs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["stage"], "visual");
+    assert_eq!(rows[0]["session"], ID);
+    assert_eq!(rows[0]["rejected"], "image is too large (HTTP 422)");
+    assert_eq!(rows[0]["fallback"], false);
+    assert!(!rows[0].to_string().contains("settings"));
 }
 
 #[test]

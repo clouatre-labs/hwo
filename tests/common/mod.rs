@@ -61,17 +61,22 @@ pub fn gate(repo: &TempDir, logs: &TempDir) -> (Option<i32>, Value, Vec<Value>) 
 
 /// Base URL of a mocked judge API that answers every request with `answers`.
 pub fn mock_api(answers: &Value) -> String {
-    use std::io::{Read, Write};
     let payload = json!({"success": true, "errors": [],
-        "result": {"answers": answers, "model": "clef-2", "usage": {}}})
-    .to_string();
+        "result": {"answers": answers, "model": "clef-2", "usage": {}}});
+    mock_response("200 OK", &payload)
+}
+
+/// Base URL of a mocked judge API that sends `status` and `payload` every time.
+pub fn mock_response(status: &str, payload: &Value) -> String {
+    use std::io::{Read, Write};
+    let (status, payload) = (status.to_string(), payload.to_string());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         while let Ok((mut sock, _)) = listener.accept() {
             let body = payload.as_bytes();
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = sock.write_all(head.as_bytes());

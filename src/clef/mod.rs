@@ -22,11 +22,9 @@ use crate::{Code, Outcome, log};
 
 use normalize::normalize_body;
 
-/// Model selectors accepted by Cloudflare; `model` is always sent in the body.
-pub const MODELS: [&str; 3] = ["clef", "clef-2", "clef-flash"];
 const DEFAULT_MODEL: &str = "clef-2";
-/// Cloudflare accepts 1 to 64 questions per request.
-const MAX_QUESTIONS: usize = 64;
+/// The fix for every question fault, found here or by the API.
+const SHAPE: &str = r#"send questions as {name: question}, no "/" in a name; a question is {"type": "noul", "instructions": "...", "criteria": {"true": "...", "false": "..."} (optional)}, {"type": "choice", "instructions": "...", "criteria": {option: description}} or {"type": "score", "instructions": "...", "criteria": [level descriptions, lowest first]}, no other fields; on "No route for that URI" check --model or HWO_MODEL"#;
 
 #[derive(clap::Args)]
 #[command(
@@ -34,16 +32,15 @@ const MAX_QUESTIONS: usize = 64;
 add a \"none\" option to any choice across images as a precaution.\n\n\
 Questions: a map of name to {type, instructions, criteria}. No other fields.\n\
   noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}\n\
-  choice  pick one; criteria required: {option: description}, 2 to 255 options\n\
-  score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first\n\
-          not supported with --image\n\n\
+  choice  pick one; criteria required: {option: description}\n\
+  score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first\n\n\
 Example: echo '{\"state\":{\"diff\":\"+1 line\"},\"questions\":{\"is_bug\":{\"type\":\"noul\",\"instructions\":\"Is this a defect?\",\"criteria\":{\"true\":\"a case that worked now fails, such as an off-by-one index\",\"false\":\"behavior is as intended, such as a renamed variable\"}},\"lang\":{\"type\":\"choice\",\"instructions\":\"Which language?\",\"criteria\":{\"rust\":\"written in Rust\",\"go\":\"written in Go\"}},\"impact\":{\"type\":\"score\",\"instructions\":\"How severe is the impact?\",\"criteria\":[\"minor\",\"major\"]}}}' | hwo judge -"
 )]
 pub struct JudgeArgs {
     /// Body `{state, questions}` as a JSON file, or `-` for stdin (default)
     input: Option<PathBuf>,
-    /// Clef model; default: HWO_MODEL, else clef-2
-    #[arg(long, value_parser = MODELS)]
+    /// Clef model, any clef* name; default: HWO_MODEL, else clef-2
+    #[arg(long)]
     model: Option<String>,
     /// PNG, JPEG or WebP file; questions refer to "image 1", "image 2" in order
     #[arg(long = "image", value_name = "PATH")]
@@ -59,46 +56,43 @@ fn invalid(error: impl Into<String>, hint: impl Into<String>) -> Outcome {
 }
 
 /// `hwo judge`: validate, normalize, load images, then one Clef request.
-/// Every call is logged, bodies rejected with exit 2 included.
+/// Every call is logged, input rejected with exit 2 here or by the API included.
 pub fn judge(args: &JudgeArgs) -> Outcome {
     let repo = Repo::discover().ok();
     let session = repo
         .as_ref()
         .and_then(Repo::current_id)
         .map(|id| id.to_string());
+    let rejected = |outcome: Outcome| {
+        if let Outcome::Fail { error, .. } = &outcome {
+            // Best effort: the `{error, hint}` stderr shape has no room for a log error.
+            let row = json!({ "stage": "judge", "session": session, "rejected": error, "fallback": false });
+            let _ = log::append(row, repo.as_ref());
+        }
+        outcome
+    };
     let (model, body, normalized) = match prepare(args) {
         Ok(prepared) => prepared,
-        Err(outcome) => {
-            if let Outcome::Fail { error, .. } = &outcome {
-                // Best effort: the `{error, hint}` stderr shape has no room for a log error.
-                let row = json!({ "stage": "judge", "session": session, "rejected": error, "fallback": false });
-                let _ = log::append(row, repo.as_ref());
-            }
-            return outcome;
-        }
+        Err(outcome) => return rejected(outcome),
     };
-    let result = Clef::new(model).call(&body, args.timeout.map(Duration::from_secs));
-    if let Err(CallError::TokenLimit { required, maximum }) = &result {
-        let error =
-            format!("clef request requires {required} tokens; {model} accepts at most {maximum}");
-        let hint = format!(
-            "shorten the judge state; the request needs {required} tokens but the model's maximum is {maximum}"
-        );
-        let row =
-            json!({ "stage": "judge", "session": session, "rejected": error, "fallback": false });
-        let _ = log::append(row, repo.as_ref());
-        return invalid(error, hint);
+    let clef = Clef::new(model);
+    let result = clef.call(&body, args.timeout.map(Duration::from_secs));
+    if let Err(CallError {
+        rejected: true,
+        text,
+    }) = &result
+    {
+        return rejected(invalid(text, SHAPE));
     }
-    let error = result.as_ref().err().map(|e| e.fallback());
     let mut row = json!({
         "stage": "judge",
         "session": session,
-        "model": model,
+        "model": clef.model,
         "normalized": normalized,
         "fallback": result.is_err(),
     });
-    if let Some(error) = &error {
-        row["error"] = json!(error);
+    if let Err(error) = &result {
+        row["error"] = json!(error.text);
     }
     let (code, mut out) = match result {
         Ok(mut out) => {
@@ -107,7 +101,7 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
         }
         Err(error) => (
             Code::Unavailable,
-            json!({ "fallback": true, "error": error.fallback() }),
+            json!({ "fallback": true, "error": error.text }),
         ),
     };
     if let Err(e) = log::append(row, repo.as_ref()) {
@@ -117,21 +111,10 @@ pub fn judge(args: &JudgeArgs) -> Outcome {
 }
 
 /// Model, request body (images included) and applied normalizations; `Err` exits 2.
-fn prepare(args: &JudgeArgs) -> Result<(&'static str, Value, Vec<String>), Outcome> {
+fn prepare(args: &JudgeArgs) -> Result<(String, Value, Vec<String>), Outcome> {
     let model = resolve_model(args.model.as_deref(), std::env::var("HWO_MODEL").ok())?;
     let text = read_input(args.input.as_deref())
         .map_err(|e| invalid(e, "pass a readable JSON file path, or `-` to read stdin"))?;
-    const BODY_CAP: usize = 256 * 1024;
-    if text.len() > BODY_CAP {
-        return Err(invalid(
-            format!(
-                "judge body is {} bytes; the limit is {} bytes (256 KiB)",
-                text.len(),
-                BODY_CAP
-            ),
-            "trim the state or split the questions across several judge calls",
-        ));
-    }
     let body: Value = serde_json::from_str(&text).map_err(|e| {
         invalid(
             format!("judge body is not valid JSON: {e}"),
@@ -139,26 +122,8 @@ fn prepare(args: &JudgeArgs) -> Result<(&'static str, Value, Vec<String>), Outco
         )
     })?;
     let (mut request, normalized) = normalize_body(body)?;
-    let images = load_images(&args.images, model)?;
+    let images = load_images(&args.images)?;
     if !images.is_empty() {
-        let scores: Vec<&String> = request["questions"]
-            .as_object()
-            .expect("normalize_body always maps questions")
-            .into_iter()
-            .filter(|(_, q)| q["type"] == "score")
-            .map(|(k, _)| k)
-            .collect();
-        if !scores.is_empty() {
-            let names = scores
-                .iter()
-                .map(|s| format!("\"{s}\""))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(invalid(
-                format!("score question(s) {names} cannot be judged with images"),
-                "score questions are not supported with images; drop --image or change the type",
-            ));
-        }
         request.insert("images".into(), json!(images));
     }
     Ok((model, Value::Object(request), normalized))
@@ -173,26 +138,20 @@ fn read_input(path: Option<&Path>) -> Result<String, String> {
     .map_err(|e| format!("cannot read judge body: {e}"))
 }
 
-/// `--model` > `HWO_MODEL` > clef-2.
-pub fn resolve_model(flag: Option<&str>, env: Option<String>) -> Result<&'static str, Outcome> {
+/// `--model` > `HWO_MODEL` > clef-2. The name becomes a URL path segment, so
+/// only `clef[a-z0-9-]*` passes; the API knows which of those exist.
+pub fn resolve_model(flag: Option<&str>, env: Option<String>) -> Result<String, Outcome> {
     let Some(name) = flag.map(str::to_string).or(env.filter(|v| !v.is_empty())) else {
-        return Ok(DEFAULT_MODEL);
+        return Ok(DEFAULT_MODEL.to_string());
     };
-    MODELS.into_iter().find(|m| *m == name).ok_or_else(|| {
-        invalid(
+    let allowed = |c: char| matches!(c, 'a'..='z' | '0'..='9' | '-');
+    if !(name.strip_prefix("clef")).is_some_and(|rest| rest.chars().all(allowed)) {
+        return Err(invalid(
             format!("unknown model \"{name}\""),
-            "set HWO_MODEL or --model to clef, clef-2 or clef-flash",
-        )
-    })
-}
-
-/// `(code, hint)` of a failed outcome.
-#[cfg(test)]
-pub(crate) fn hint_of(outcome: Outcome) -> (Code, String) {
-    match outcome {
-        Outcome::Fail { code, hint, .. } => (code, hint),
-        Outcome::Report(..) => panic!("expected a failure"),
+            "set --model or HWO_MODEL to a Clef model name such as clef-2",
+        ));
     }
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -214,12 +173,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_env_model_is_invalid() {
-        // Arrange / Act
-        let (code, hint) = hint_of(resolve_model(None, Some("gpt".into())).unwrap_err());
-
-        // Assert
-        assert_eq!(code, Code::Invalid);
-        assert!(hint.contains("HWO_MODEL"));
+    fn a_model_name_is_clef_plus_lowercase_digits_and_dashes() {
+        // Arrange / Act / Assert
+        assert_eq!(resolve_model(Some("clef-3"), None).unwrap(), "clef-3");
+        for name in ["gpt", "clef/../x"] {
+            assert!(resolve_model(Some(name), None).is_err(), "{name}");
+        }
     }
 }

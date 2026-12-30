@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
 //! Judge tests over the question-shape normalization paths: array-form
-//! questions, multi-fault aggregation and per-type criteria hints.
+//! questions and the `--help` question shapes.
 
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
 
-    use crate::{hint_of, json_line, judge_help, judge_offline, log_rows, rejection};
+    use crate::{judge_help, judge_offline, log_rows, rejection};
 
     #[test]
     fn array_questions_are_normalized_to_a_map() {
@@ -128,43 +128,6 @@ mod tests {
 
     /// `judge --help` shows the choice example with its criteria mapping.
     #[test]
-    fn multi_fault_question_exits_two_once_naming_every_fault() {
-        // Arrange: the verbatim body from the issue.
-        let body = r#"{"state":{},"questions":{"pick":{"type":"choice","question":"Which cache?","context":"single node","options":["SQLite","Redis"]}}}"#;
-
-        // Act / Assert
-        let output = judge_offline().write_stdin(body).output().unwrap();
-        let hint = hint_of(&output);
-        for expected in ["context", "options", "question", "instructions", "criteria"] {
-            assert!(hint.contains(expected), "{hint} lacks {expected}");
-        }
-        assert!(hint.contains("requires \"instructions\""), "{hint}");
-        assert!(hint.contains("requires \"criteria\""), "{hint}");
-    }
-
-    /// After fixing exactly the five named faults, the body passes validation.
-    #[test]
-    fn fixed_multi_fault_body_passes_validation() {
-        // Arrange: the cause-2 question with each fault fixed.
-        let body = r#"{"state":{},"questions":{"pick":{"type":"choice","instructions":"Which cache?","criteria":{"SQLite":"embedded","Redis":"in-memory"}}}}"#;
-
-        // Act / Assert: validation passed; the request reaches the provider (exit 3 fallback).
-        let output = judge_offline().write_stdin(body).output().unwrap();
-        assert_eq!(output.status.code(), Some(3));
-        assert_eq!(json_line(&output.stdout)["fallback"], true);
-    }
-
-    /// A score question with 11 levels exits 2, and the hint states the 2 to 10 range.
-    #[test]
-    fn eleven_level_score_exits_two_naming_the_range() {
-        // Arrange
-        let body = r#"{"state":{},"questions":{"rate":{"type":"score","instructions":"Rate it","criteria":[0,1,2,3,4,5,6,7,8,9,10]}}}"#;
-
-        // Act / Assert
-        let output = judge_offline().write_stdin(body).output().unwrap();
-        assert!(hint_of(&output).contains("2 to 10"));
-    }
-    #[test]
     fn judge_help_contains_choice_criteria_example() {
         // Arrange / Act / Assert
         let help = judge_help();
@@ -173,15 +136,14 @@ mod tests {
     }
 
     #[test]
-    fn judge_help_contains_the_five_question_shape_rules() {
+    fn judge_help_contains_the_question_shape_rules() {
         // Arrange / Act / Assert
         let help = judge_help();
         let rules = [
             "Questions: a map of name to {type, instructions, criteria}. No other fields.",
             "noul    yes/no probability; criteria optional: {\"true\": \"...\", \"false\": \"...\"}",
-            "choice  pick one; criteria required: {option: description}, 2 to 255 options",
+            "choice  pick one; criteria required: {option: description}",
             "score   rate on ordered levels; criteria required: array of 2 to 10 level descriptions, lowest first",
-            "not supported with --image",
         ];
         for rule in rules {
             assert!(help.contains(rule), "{help}\nlacks: {rule}");

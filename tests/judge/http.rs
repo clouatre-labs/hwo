@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright © 2026 clouatre-labs
 
-//! Judge tests over the mocked Clef API: token-limit routing to exit 2 and
-//! other API errors to the exit 3 fallback, plus rejected-row logging.
+//! Judge tests over the mocked Clef API: rejected input to exit 2 and other
+//! API errors to the exit 3 fallback, plus rejected-row logging.
 
 const TOKEN_LIMIT_PAYLOAD: &str = r#"{"success":false,"errors":[{"code":0,"message":"Request requires 233432 tokens; the maximum is 65536"}]}"#;
 const AUTH_ERROR_PAYLOAD: &str =
@@ -11,30 +11,46 @@ const ANSWERED_PAYLOAD: &str = r#"{"success":true,"errors":[],"result":{"answers
 #[cfg(test)]
 mod tests {
     use super::{ANSWERED_PAYLOAD, AUTH_ERROR_PAYLOAD, TOKEN_LIMIT_PAYLOAD};
-    use crate::{BODY, json_line, judge_with_mock, log_rows};
+    use crate::{BODY, json_line, judge_with_mock, log_rows, rejection};
 
     #[test]
     fn mocked_api_errors_route_to_expected_exits() {
-        // Arrange: (status line, payload, expected code, expected hint parts, expected error part)
-        #[expect(clippy::type_complexity)]
-        let cases: [(&str, &str, i32, Option<[&str; 3]>, Option<&str>); 2] = [
+        // Arrange: (status line, payload, expected code, expected error part)
+        let echo = r#"{"success":false,"errors":[{"message":"bad input for test-account"}]}"#;
+        let cases = [
+            (
+                "HTTP/1.1 400 Bad Request",
+                echo,
+                2,
+                "bad input for [redacted]",
+            ),
+            (
+                "HTTP/1.1 413 Payload Too Large",
+                TOKEN_LIMIT_PAYLOAD,
+                2,
+                "233432 tokens",
+            ),
             (
                 "HTTP/1.1 422 Unprocessable Entity",
                 TOKEN_LIMIT_PAYLOAD,
                 2,
-                Some(["233432", "65536", "shorten"]),
-                None,
+                "233432 tokens",
             ),
             (
-                "HTTP/1.1 400 Bad Request",
+                "HTTP/1.1 401 Unauthorized",
                 AUTH_ERROR_PAYLOAD,
                 3,
-                None,
-                Some("Authentication error"),
+                "Authentication error",
+            ),
+            (
+                "HTTP/1.1 413 Payload Too Large",
+                "<html>from a proxy</html>",
+                3,
+                "HTTP 413",
             ),
         ];
 
-        for (status, payload, code, hint_parts, error_part) in cases {
+        for (status, payload, code, part) in cases {
             // Act
             let output = judge_with_mock(status, payload)
                 .write_stdin(BODY)
@@ -42,24 +58,17 @@ mod tests {
                 .unwrap();
 
             // Assert
-            assert_eq!(
-                output.status.code(),
-                Some(code),
-                "{status}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            if let Some(parts) = hint_parts {
-                let err = json_line(&output.stderr);
-                let hint = err["hint"].as_str().unwrap();
-                for part in parts {
-                    assert!(hint.contains(part), "{hint} lacks {part}");
-                }
-            }
-            if let Some(part) = error_part {
+            assert_eq!(output.status.code(), Some(code), "{status}");
+            let body = if code == 2 {
+                let err = rejection(&output);
+                assert!(err["hint"].as_str().unwrap().contains("no other fields"));
+                err
+            } else {
                 let body = json_line(&output.stdout);
                 assert_eq!(body["fallback"], true);
-                assert!(body["error"].as_str().unwrap().contains(part));
-            }
+                body
+            };
+            assert!(body["error"].as_str().unwrap().contains(part), "{body}");
         }
     }
 

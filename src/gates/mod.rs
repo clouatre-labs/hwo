@@ -14,15 +14,15 @@ use std::fs;
 use clap::Subcommand;
 use serde_json::{Value, json};
 
-use crate::clef::{self, Clef};
+use crate::clef::{self, CallError, Clef};
 use crate::handoff::{self, Stage};
 use crate::session::{self, Repo, Session};
 use crate::{Code, Outcome, log};
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Clef model; default: HWO_MODEL, else clef-2
-    #[arg(long, global = true, value_parser = clef::MODELS)]
+    /// Clef model, any clef* name; default: HWO_MODEL, else clef-2
+    #[arg(long, global = true)]
     model: Option<String>,
     /// Session id; inferred when the cwd is inside .worktrees/<id>
     #[arg(long, global = true)]
@@ -47,7 +47,7 @@ enum Gate {
     Visual,
 }
 
-/// Runs one `hwo gate`; an unknown `--model` or `HWO_MODEL` exits 2 before any gate work.
+/// Runs one `hwo gate`; a `--model` or `HWO_MODEL` that is not a Clef name exits 2 before any gate work.
 pub fn run(args: Args) -> Outcome {
     let ctx = match Ctx::new(&args) {
         Ok(ctx) => ctx,
@@ -142,30 +142,34 @@ impl Ctx {
             .ok_or_else(|| handoff::missing(&path, stage))
     }
 
-    /// One Clef request; `Ok` is the full unwrapped result (`answers`, `usage`),
-    /// `Err` the fallback reason, never fatal.
-    fn ask(&self, body: &Value) -> Result<Value, String> {
-        self.clef.call(body, None).map_err(|e| e.fallback())
-    }
-
-    /// [`Ctx::ask`], then `parse`; an answer `parse` rejects lacks `what` and falls back.
+    /// One Clef request, then [`parsed`]: any failure is a fallback, never fatal.
     fn judged<T>(
         &self,
         body: &Value,
         parse: impl FnOnce(&Value) -> Option<T>,
         what: &str,
     ) -> Judged<T> {
-        let parsed = self.ask(body).and_then(|result| {
-            let answers = &result["answers"];
-            let input_tokens = input_tokens_of(&result);
-            parse(answers)
-                .map(|t| (t, answers.clone(), input_tokens))
-                .ok_or_else(|| format!("answer lacks {what}"))
-        });
-        match parsed {
-            Ok((t, answers, input_tokens)) => (Some(t), answers, input_tokens, None),
-            Err(error) => (None, Value::Null, None, Some(error)),
-        }
+        parsed(self.clef.call(body, None), parse, what)
+    }
+}
+
+/// `parse` over the answers of a call; an answer `parse` rejects lacks `what`
+/// and falls back, as a failed call does.
+fn parsed<T>(
+    result: Result<Value, CallError>,
+    parse: impl FnOnce(&Value) -> Option<T>,
+    what: &str,
+) -> Judged<T> {
+    let parsed = result.map_err(|e| e.text).and_then(|result| {
+        let answers = &result["answers"];
+        let input_tokens = input_tokens_of(&result);
+        parse(answers)
+            .map(|t| (t, answers.clone(), input_tokens))
+            .ok_or_else(|| format!("answer lacks {what}"))
+    });
+    match parsed {
+        Ok((t, answers, input_tokens)) => (Some(t), answers, input_tokens, None),
+        Err(error) => (None, Value::Null, None, Some(error)),
     }
 }
 
@@ -251,7 +255,7 @@ impl Report {
     /// `error`, unless the row has its own) to the log, then prints the report.
     fn emit(self, ctx: &Ctx, mut row: Value) -> Result<Outcome, Outcome> {
         row["session"] = json!(ctx.session.id.to_string());
-        let logged = log::append(self.log_row(ctx.clef.model, row), Some(&ctx.repo));
+        let logged = log::append(self.log_row(&ctx.clef.model, row), Some(&ctx.repo));
         let (code, mut out) = self.output();
         if let Err(e) = logged {
             out["log_error"] = json!(e.to_string());
