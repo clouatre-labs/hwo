@@ -7,10 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use super::validate::validate_spec;
-use super::{MAX_QUESTIONS, Outcome, invalid};
-
-pub(super) const MAP_HINT: &str =
-    r#"expected a map of named question specs; use {name: {type: "noul", instructions: "..."}}"#;
+use super::{Outcome, SHAPE, invalid};
 
 /// Validate `{state, questions}` and apply the shape normalizations; returns
 /// the request object and the applied ones.
@@ -26,7 +23,7 @@ pub(super) fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<Str
             "images" => {
                 "remove \"images\"; pass each file with --image <path> and refer to it as \"image 1\", \"image 2\" in order"
             }
-            "model" => "remove \"model\"; pass --model clef|clef-2|clef-flash",
+            "model" => "remove \"model\"; pass --model <name>, such as clef-2",
             _ => r#"use only "state" and "questions""#,
         };
         return Err(invalid(format!("unrecognized field \"{key}\""), hint));
@@ -41,10 +38,7 @@ pub(super) fn normalize_body(body: Value) -> Result<(Map<String, Value>, Vec<Str
         ));
     }
     let Some(questions) = body.remove("questions") else {
-        return Err(invalid(
-            "\"questions\" is missing or not an object",
-            MAP_HINT,
-        ));
+        return Err(invalid("\"questions\" is missing", SHAPE));
     };
     let mut normalized = Vec::new();
     let questions = match questions {
@@ -110,64 +104,21 @@ fn array_questions_to_map(
     Ok((out, normalized))
 }
 
-/// Normalizes and validates each question spec; enforces the entry-count limits.
+/// Normalizes and checks each question spec; one error names every fault.
 fn normalize_questions(
     questions: Map<String, Value>,
 ) -> Result<(Map<String, Value>, Vec<String>), Outcome> {
     if questions.is_empty() {
-        return Err(invalid("\"questions\" is empty", MAP_HINT));
+        return Err(invalid("\"questions\" is empty", SHAPE));
     }
-    if questions.len() > MAX_QUESTIONS {
-        return Err(invalid(
-            format!(
-                "\"questions\" has {} entries; Cloudflare accepts at most {MAX_QUESTIONS}",
-                questions.len()
-            ),
-            "split the questions across several judge calls of at most 64 each",
-        ));
-    }
-    let mut normalized = Vec::new();
-    let mut out = Map::new();
-    let mut failures: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let (mut out, mut normalized, mut faults) = (Map::new(), Vec::new(), Vec::new());
     for (name, spec) in questions {
         let spec = normalize_spec(&name, spec, &mut normalized);
-        if let Err(faults) = validate_spec(&name, &spec) {
-            failures.push((name, faults));
-            continue;
-        }
+        faults.extend(validate_spec(&name, &spec));
         out.insert(name, spec);
     }
-    if !failures.is_empty() {
-        let refs = failures
-            .iter()
-            .map(|(n, faults)| format!("questions.{}{}", n, faults[0].0))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let hint = failures
-            .iter()
-            .map(|(n, faults)| {
-                faults
-                    .iter()
-                    .map(|(f, h)| format!("questions.{n}{f}: {h}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(if failures.len() == 1 {
-            let (name, faults) = &failures[0];
-            if faults.len() == 1 {
-                let (field, hint) = &faults[0];
-                invalid(
-                    format!("invalid question at questions.{name}{field}"),
-                    hint.clone(),
-                )
-            } else {
-                invalid(format!("invalid question at questions.{name}"), hint)
-            }
-        } else {
-            invalid(format!("invalid questions at {refs}"), hint)
-        });
+    if !faults.is_empty() {
+        return Err(invalid(faults.join("; "), SHAPE));
     }
     Ok((out, normalized))
 }
@@ -225,12 +176,18 @@ fn criteria_keys(spec: &Map<String, Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clef::{Code, hint_of};
+    use crate::Code;
 
-    fn body_hint(body: Value) -> String {
-        let (code, hint) = hint_of(normalize_body(body).unwrap_err());
-        assert_eq!(code, Code::Invalid);
-        hint
+    /// `error` and `hint` of an exit 2, joined.
+    fn body_fault(body: Value) -> String {
+        match normalize_body(body).unwrap_err() {
+            Outcome::Fail {
+                code: Code::Invalid,
+                error,
+                hint,
+            } => format!("{error} | {hint}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -274,67 +231,25 @@ mod tests {
     }
 
     #[test]
-    fn choice_without_criteria_gets_the_choice_hint() {
-        // Arrange / Act
-        let hint = body_hint(
-            json!({"state": {}, "questions": {"q": {"type": "choice", "instructions": "x"}}}),
-        );
-
-        // Assert
-        assert!(
-            hint.starts_with(r#"choice question requires "criteria" as an object"#),
-            "{hint}"
-        );
-    }
-
-    #[test]
-    fn noul_with_non_boolean_criteria_gets_the_noul_hint() {
-        // Arrange / Act
-        let hint = body_hint(
-            json!({"state": {}, "questions": {"q": {"type": "noul", "instructions": "x", "criteria": ["yes", "no"]}}}),
-        );
-
-        // Assert
-        assert!(
-            hint.starts_with(
-                "noul criteria must be an object of {true: description, false: description}"
-            ),
-            "{hint}"
-        );
-    }
-
-    #[test]
-    fn score_with_one_level_gets_the_score_hint() {
-        // Arrange / Act
-        let hint = body_hint(
-            json!({"state": {}, "questions": {"q": {"type": "score", "instructions": "x", "criteria": ["only"]}}}),
-        );
-
-        // Assert
-        assert!(
-            hint.starts_with(
-                r#"score question requires "criteria" as an ordered array of 2 to 10"#
-            ),
-            "{hint}"
-        );
-    }
-
-    #[test]
     fn shape_mistakes_get_named_fixes() {
         // Arrange
         let cases = [
             (
                 json!({"state": {}, "questions": {"type": "noul", "instructions": "x"}}),
-                "wrap the question as",
+                "questions.type: must be an object",
             ),
             (
                 json!({"state": {}, "questions": {"q": {"type": "choice", "instructions": "x", "choices": {}}}}),
-                r#"use "criteria", not "choices""#,
+                "questions.q.criteria: must be an object",
             ),
             (json!({"state": {}, "questions": "{}"}), "or as an array"),
             (
+                json!({"state": {}, "questions": {}}),
+                "\"questions\" is empty",
+            ),
+            (
                 json!({"state": {}, "questions": {"q": {"instructions": "x"}}}),
-                r#"missing "type""#,
+                "questions.q.type: must be",
             ),
             (
                 json!({"state": {}, "questions": {}, "images": {"a": "a.png"}}),
@@ -348,29 +263,10 @@ mod tests {
 
         for (body, expected) in cases {
             // Act
-            let hint = body_hint(body);
+            let fault = body_fault(body);
 
             // Assert
-            assert!(hint.contains(expected), "{hint} lacks {expected}");
+            assert!(fault.contains(expected), "{fault} lacks {expected}");
         }
-    }
-
-    #[test]
-    fn more_than_64_questions_are_invalid() {
-        // Arrange
-        let questions: Map<String, Value> = (0..=MAX_QUESTIONS)
-            .map(|i| {
-                (
-                    format!("q{i}"),
-                    json!({"type": "noul", "instructions": "x"}),
-                )
-            })
-            .collect();
-
-        // Act
-        let hint = body_hint(json!({"state": {}, "questions": questions}));
-
-        // Assert
-        assert!(hint.contains("at most 64"), "{hint}");
     }
 }

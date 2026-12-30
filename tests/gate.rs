@@ -196,6 +196,30 @@ fn a_fallback_under_the_ceiling_keeps_a_simple_proposal() {
     assert_eq!(report["fallback"], true);
 }
 
+#[test]
+fn a_request_the_api_rejects_keeps_the_tier_proposal() {
+    // Arrange
+    let (repo, logs) = repo();
+    let args = ["--proposed", "simple", "--files", "1", "--lines", "40"];
+    let payload = json!({"success": false, "errors": [{"message": "too many tokens"}]});
+    let base = common::mock_response("413 Payload Too Large", &payload);
+
+    // Act
+    let output = tier(&repo, &logs, &args)
+        .env("HWO_API_BASE", base)
+        .env("CLOUDFLARE_API_TOKEN", "test-token")
+        .env("CLOUDFLARE_ACCOUNT_ID", "test-account")
+        .output()
+        .unwrap();
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["tier"], "simple");
+    assert_eq!(report["fallback"], true);
+    assert_eq!(report["error"], "too many tokens (HTTP 413)");
+}
+
 /// `hwo gate tier` where the mechanical ceiling forces `full`.
 fn tier_ceiling(repo: &TempDir, logs: &TempDir) -> Command {
     tier(
@@ -537,7 +561,7 @@ fn unknown_model_exits_two_in_any_gate() {
     .output()
     .unwrap();
 
-    // Assert: both name the valid models (the flag through clap, as `judge --model`)
+    // Assert: both name a valid model
     for output in [by_env, by_flag] {
         assert_eq!(output.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&output.stderr).contains("clef-2"));

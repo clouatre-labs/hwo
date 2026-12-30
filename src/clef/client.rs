@@ -60,49 +60,21 @@ fn quota_exhausted(payload: &Value) -> bool {
         .any(|e| e["code"].as_u64().is_some_and(|c| QUOTA_CODES.contains(&c)))
 }
 
-/// The clef call failed: either the provider rejected the request as too long
-/// (exit 2 input error) or anything else (fallback, exit 3 environment error).
+/// A failed clef call.
 #[derive(Debug)]
-pub enum CallError {
-    /// HTTP 422 `Request requires N tokens; the maximum is M`.
-    TokenLimit { required: u64, maximum: u64 },
-    /// The redacted fallback reason.
-    Other(String),
+pub struct CallError {
+    /// The API rejected the input (HTTP 400, 413 or 422): the caller can fix it.
+    pub rejected: bool,
+    /// The redacted API message or fallback reason.
+    pub text: String,
 }
 
-impl CallError {
-    /// The fallback reason text; a token limit never reaches the fallback path.
-    pub fn fallback(&self) -> String {
-        match self {
-            CallError::TokenLimit { .. } => "token limit".to_string(),
-            CallError::Other(text) => text.clone(),
-        }
+/// A failure the caller cannot fix by changing the input.
+fn unavailable(text: impl Into<String>) -> CallError {
+    CallError {
+        rejected: false,
+        text: text.into(),
     }
-}
-
-/// `Some((required, maximum))` when status is 422 and `errors[].message`
-/// contains `Request requires N tokens; the maximum is M` anywhere in the
-/// text (an `AiError` wrapper prefix or a request-id / HTTP-status suffix is
-/// tolerated); `None` on any mismatch (status, wording, non-numeric counts).
-fn token_limit(status: u16, payload: &Value) -> Option<(u64, u64)> {
-    if status != 422 {
-        return None;
-    }
-    payload["errors"].as_array()?.iter().find_map(|e| {
-        let text = e["message"].as_str()?;
-        let text = text.split_once("Request requires ")?.1;
-        let (required, text) = text.split_once(" tokens; the maximum is ")?;
-        let required = required.parse::<u64>().ok()?;
-        let digits_end = text
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(text.len());
-        let digits = &text[..digits_end];
-        if digits.is_empty() {
-            return None;
-        }
-        let maximum = digits.parse::<u64>().ok()?;
-        Some((required, maximum))
-    })
 }
 
 /// Unwrap the REST envelope to `{answers, model, usage}`; `success: false`
@@ -136,12 +108,12 @@ fn unwrap_envelope(status: u16, payload: &Value, model: &str) -> Result<Value, S
 
 /// The resolved model and one HTTP agent, shared by every request of the process.
 pub struct Clef {
-    pub model: &'static str,
+    pub model: String,
     agent: ureq::Agent,
 }
 
 impl Clef {
-    pub fn new(model: &'static str) -> Clef {
+    pub fn new(model: String) -> Clef {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .build()
@@ -150,10 +122,9 @@ impl Clef {
     }
 
     /// One request with `model` injected; retries share one `timeout` budget
-    /// (default 30 s, 60 s with images). `Err` is a token limit (input) or
-    /// the redacted fallback reason.
+    /// (default 30 s, 60 s with images).
     pub fn call(&self, body: &Value, timeout: Option<Duration>) -> Result<Value, CallError> {
-        let creds = credentials().ok_or_else(|| CallError::Other(NO_CREDENTIALS.to_string()))?;
+        let creds = credentials().ok_or_else(|| unavailable(NO_CREDENTIALS))?;
         let mut body = body.clone();
         body["model"] = json!(self.model);
         let secs = if body.get("images").is_some() { 60 } else { 30 };
@@ -164,7 +135,7 @@ impl Clef {
             base,
             creds.account_id.clone(),
             "ai/run/@cf/cloudflare".into(),
-            self.model.into(),
+            self.model.clone(),
         ]
         .join("/");
         let mut attempt = 0;
@@ -176,38 +147,33 @@ impl Clef {
                 .send_json(&body);
             let (delay, error) = match sent {
                 Err(ureq::Error::Timeout(t)) => {
-                    break Err(CallError::Other(format!("timeout: {t}")));
+                    break Err(unavailable(format!("timeout: {t}")));
                 }
-                Err(e) => (retry_delay(None, attempt), CallError::Other(e.to_string())),
+                Err(e) => (retry_delay(None, attempt), e.to_string()),
                 Ok(mut response) => {
                     let status = response.status().as_u16();
                     let wait = (response.headers().get("retry-after"))
                         .and_then(|v| v.to_str().ok())
                         .and_then(retry_after);
                     let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
-                    let result = unwrap_envelope(status, &payload, self.model);
+                    let result = unwrap_envelope(status, &payload, &self.model);
                     if status != 429 || quota_exhausted(&payload) {
-                        if let Some((required, maximum)) = token_limit(status, &payload) {
-                            break Err(CallError::TokenLimit { required, maximum });
-                        }
-                        break result.map_err(CallError::Other);
+                        let rejected = matches!(status, 400 | 413 | 422) && payload.is_object();
+                        break result.map_err(|text| CallError { rejected, text });
                     }
-                    let error = result
-                        .err()
-                        .map(CallError::Other)
-                        .unwrap_or_else(|| CallError::Other(format!("HTTP {status}")));
+                    let error = result.err().unwrap_or_else(|| format!("HTTP {status}"));
                     (retry_delay(wait, attempt), error)
                 }
             };
             match delay.filter(|d| *d < left()) {
                 Some(delay) => std::thread::sleep(delay),
-                None => break Err(error),
+                None => break Err(unavailable(error)),
             }
             attempt += 1;
         };
-        result.map_err(|e| match e {
-            other @ CallError::TokenLimit { .. } => other,
-            CallError::Other(text) => CallError::Other(redact(&text, &creds)),
+        result.map_err(|e| CallError {
+            text: redact(&e.text, &creds),
+            ..e
         })
     }
 }
@@ -298,39 +264,6 @@ mod tests {
         assert_eq!(err, "Authentication error (HTTP 401)");
     }
 
-    #[test]
-    fn token_limit_parses_the_provider_message() {
-        // Arrange
-        let wrapped = json!({
-            "success": false,
-            "errors": [{"code": 0, "message": "AiError: AiError: Request requires 240247 tokens; the maximum is 65536 (b1c720c8-dcc9-408f-b10b-b462ccb7ce30) (HTTP 422)"}],
-        });
-
-        // Act / Assert: the recorded live wrapped message parses to the
-        // required/maximum pair.
-        assert_eq!(token_limit(422, &wrapped), Some((240247, 65536)));
-    }
-
-    #[test]
-    fn token_limit_ignores_mismatches() {
-        // Arrange
-        let payload = json!({"errors": [{"message": "Request requires 233432 tokens; the maximum is 65536"}]});
-        let garbled =
-            json!({"errors": [{"message": "Request requires many tokens; the maximum is some"}]});
-        let other_wording = json!({"errors": [{"message": "prompt is too long"}]});
-        let wrapped_non_numeric = json!({"errors": [{"message": "AiError: Request requires many tokens; the maximum is some (HTTP 422)"}]});
-        let wrapped_empty_maximum = json!({"errors": [{"message": "AiError: Request requires 233432 tokens; the maximum is (HTTP 422)"}]});
-
-        // Act / Assert: wrong status, non-numeric counts, other wording, and
-        // empty maximum digit runs are all None.
-        assert_eq!(token_limit(400, &payload), None);
-        assert_eq!(token_limit(422, &garbled), None);
-        assert_eq!(token_limit(422, &other_wording), None);
-        assert_eq!(token_limit(422, &Value::Null), None);
-        assert_eq!(token_limit(422, &wrapped_non_numeric), None);
-        assert_eq!(token_limit(422, &wrapped_empty_maximum), None);
-    }
-
     /// Live: needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
     #[test]
     #[ignore = "live Cloudflare call"]
@@ -339,7 +272,7 @@ mod tests {
         let body = json!({"state": {"n": 4}, "questions": {"even": {"type": "noul", "instructions": "Is n even?"}}});
 
         // Act
-        let out = Clef::new("clef-2").call(&body, None).unwrap();
+        let out = Clef::new("clef-2".into()).call(&body, None).unwrap();
 
         // Assert
         assert!(out["answers"]["even"].is_object(), "{out}");

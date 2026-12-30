@@ -7,9 +7,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Ctx, Report, issue_field};
+use super::{Ctx, Report, issue_field, parsed};
+use crate::clef::{self, CallError};
 use crate::handoff::Stage;
-use crate::{Code, Outcome, clef};
+use crate::{Code, Outcome, log};
 
 /// Version of the question wording below; bump on any text change.
 pub const WORDING_VERSION: u32 = 2;
@@ -111,6 +112,7 @@ fn sum_usage(sum: Option<u64>, tokens: Option<u64>) -> Option<u64> {
 
 /// One Clef call per page screenshot, after loading every image so a bad file spends no
 /// request: each page's `defect` noul or error, and the answers of the judged pages.
+/// A request the API rejects exits 2, because a new screenshot or model fixes it.
 fn judge(ctx: &Ctx, pages: &[String]) -> Result<JudgedPages, Outcome> {
     let shots: Vec<_> = (pages.iter())
         .map(|p| ctx.session.dir.join(format!("shot-{}.png", slug(p))))
@@ -121,7 +123,7 @@ fn judge(ctx: &Ctx, pages: &[String]) -> Result<JudgedPages, Outcome> {
         return Err(Outcome::fail(Code::Invalid, error, hint));
     }
     let images = (shots.iter())
-        .map(|shot| clef::load_images(std::slice::from_ref(shot), ctx.clef.model))
+        .map(|shot| clef::load_images(std::slice::from_ref(shot)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut answers = Map::new();
     let mut usage: Option<u64> = None;
@@ -129,8 +131,25 @@ fn judge(ctx: &Ctx, pages: &[String]) -> Result<JudgedPages, Outcome> {
     for (page, image) in pages.iter().zip(images) {
         let mut body = questions(page);
         body["images"] = json!(image);
+        let result = ctx.clef.call(&body, None);
+        if let Err(CallError {
+            rejected: true,
+            text,
+        }) = &result
+        {
+            // Best effort, as in `judge`; the row names no page (SPEC §4).
+            let session = ctx.session.id.to_string();
+            let row = json!({ "stage": "visual", "session": session, "rejected": text, "fallback": false });
+            let _ = log::append(row, Some(&ctx.repo));
+            let hint = "recapture the page as a smaller valid PNG and rerun; on \"No route for that URI\" fix --model or HWO_MODEL instead";
+            return Err(Outcome::fail(
+                Code::Invalid,
+                format!("{page}: {text}"),
+                hint,
+            ));
+        }
         let (noul, answer, input_tokens, error) =
-            ctx.judged(&body, |a| a["defect"]["noul"].as_f64(), "a `defect` noul");
+            parsed(result, |a| a["defect"]["noul"].as_f64(), "a `defect` noul");
         if noul.is_some() {
             answers.insert(page.clone(), answer);
         }
