@@ -62,7 +62,9 @@ mod tests {
             assert_eq!(output.status.code(), Some(code), "{status}");
             let body = if code == 2 {
                 let err = rejection(&output);
-                assert!(err["hint"].as_str().unwrap().contains("no other fields"));
+                let hint = err["hint"].as_str().unwrap();
+                assert!(hint.starts_with("fix what `error` names; "), "{hint}");
+                assert!(hint.contains("no other fields"), "{hint}");
                 err
             } else {
                 let body = json_line(&output.stdout);
