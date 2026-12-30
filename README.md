@@ -46,7 +46,7 @@ Run it inside a git repository whose `origin` has the base branch (`--base`, def
 - **stdout:** exactly one JSON object per command.
 - **Errors:** one `{"error","hint"}` object on stderr; the hint names the fix and the command to rerun.
 - **Exit codes:** `0` ok, `1` decision or refusal (read `decision`), `2` invalid input, `3` environment unavailable.
-- **Loop:** fix what the hint names and rerun until exit `0`; a gate's `decision` is final, with a fallback rule when Clef is unreachable.
+- **Loop:** on an error, fix what the hint names and rerun. Follow a gate's `decision`; `recheck` asks for another run. When Clef gives no usable answer, the gate applies its fallback rule and sets `fallback: true`.
 
 Details: [SPEC §3](docs/SPEC.md#3-llm-facing-conventions).
 
