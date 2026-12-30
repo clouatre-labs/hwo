@@ -60,17 +60,17 @@ type PageResult = (String, Result<f64, String>);
 /// The gate outcome over every page.
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
-    /// `pass` or `defect`.
+    /// `pass`, `defect` or `recheck`.
     pub decision: &'static str,
-    /// Log value: `proceed`, `respawn` or `skip` (fallback).
+    /// Log value: `proceed`, `respawn` or `recheck` (fallback).
     pub gate_decision: &'static str,
     /// Pages with `noul >= 0.5`.
     pub flagged: Vec<String>,
     pub noul_max: Option<f64>,
 }
 
-/// Any `noul >= 0.5` is a defect; else any failed page is a fallback that
-/// proceeds (never blocks); else all below pass.
+/// Any `noul >= 0.5` is a defect; else any page without an answer rechecks;
+/// else all below pass.
 pub fn decide(results: &[PageResult]) -> Verdict {
     let flagged: Vec<String> = results
         .iter()
@@ -84,7 +84,7 @@ pub fn decide(results: &[PageResult]) -> Verdict {
     let (decision, gate_decision) = if !flagged.is_empty() {
         ("defect", "respawn")
     } else if results.iter().any(|(_, r)| r.is_err()) {
-        ("pass", "skip")
+        ("recheck", "recheck")
     } else {
         ("pass", "proceed")
     };
@@ -94,6 +94,13 @@ pub fn decide(results: &[PageResult]) -> Verdict {
         flagged,
         noul_max,
     }
+}
+
+/// The `defect` noul, present and in range.
+fn parse(answers: &Value) -> Option<f64> {
+    answers["defect"]["noul"]
+        .as_f64()
+        .filter(|n| (0.0..=1.0).contains(n))
 }
 
 /// The judged pages: each page's `defect` noul or error, the answers of the
@@ -148,8 +155,7 @@ fn judge(ctx: &Ctx, pages: &[String]) -> Result<JudgedPages, Outcome> {
                 hint,
             ));
         }
-        let (noul, answer, input_tokens, error) =
-            parsed(result, |a| a["defect"]["noul"].as_f64(), "a `defect` noul");
+        let (noul, answer, input_tokens, error) = parsed(result, parse, "a valid `defect` noul");
         if noul.is_some() {
             answers.insert(page.clone(), answer);
         }
@@ -172,7 +178,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
         .collect();
     let report = Report {
         gate: "visual",
-        stop: defect,
+        stop: verdict.decision != "pass",
         decision: verdict.decision,
         proposal: json!(pages),
         answers: if answers.is_empty() {
@@ -191,7 +197,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, Outcome> {
     }
     let mut row = json!({
         "issue": issue_field(&ctx.session.issues()),
-        "verdict": if defect { "fail" } else { "pass" },
+        "verdict": if defect { "fail" } else { verdict.decision },
         "noul_max": verdict.noul_max,
         "gate_decision": verdict.gate_decision,
         "pages": pages.len(),
@@ -260,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_proceeds_without_blocking() {
+    fn a_page_without_an_answer_rechecks() {
         // Arrange
         let all_failed = [err("home"), err("settings")];
         let one_failed = [ok("home", 0.2), err("settings")];
@@ -270,9 +276,12 @@ mod tests {
         let partial = decide(&one_failed);
 
         // Assert
-        assert_eq!((none.decision, none.gate_decision), ("pass", "skip"));
+        assert_eq!((none.decision, none.gate_decision), ("recheck", "recheck"));
         assert_eq!(none.noul_max, None);
-        assert_eq!((partial.decision, partial.gate_decision), ("pass", "skip"));
+        assert_eq!(
+            (partial.decision, partial.gate_decision),
+            ("recheck", "recheck")
+        );
     }
 
     #[test]
