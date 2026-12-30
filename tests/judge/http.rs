@@ -12,6 +12,7 @@ const ANSWERED_PAYLOAD: &str = r#"{"success":true,"errors":[],"result":{"answers
 mod tests {
     use super::{ANSWERED_PAYLOAD, AUTH_ERROR_PAYLOAD, TOKEN_LIMIT_PAYLOAD};
     use crate::{BODY, json_line, judge_with_mock, log_rows, rejection};
+    use std::io::Write;
 
     #[test]
     fn mocked_api_errors_route_to_expected_exits() {
@@ -46,7 +47,7 @@ mod tests {
                 "HTTP/1.1 413 Payload Too Large",
                 "<html>from a proxy</html>",
                 3,
-                "HTTP 413",
+                "json: expected value at line 1 column 1 (HTTP 413)",
             ),
         ];
 
@@ -70,6 +71,36 @@ mod tests {
             };
             assert!(body["error"].as_str().unwrap().contains(part), "{body}");
         }
+    }
+
+    /// Chunked framing matters: `read_json` would report this timeout as a JSON error.
+    #[test]
+    fn stalled_chunked_body_reports_the_timeout() {
+        // Arrange: headers arrive, then the socket stays open without a body
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((mut sock, _)) = listener.accept() {
+                let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+                let _ = sock.write_all(head);
+                held.push(sock);
+            }
+        });
+
+        // Act
+        let output = judge_with_mock("HTTP/1.1 200 OK", ANSWERED_PAYLOAD)
+            .env("HWO_API_BASE", base)
+            .args(["--timeout", "1"])
+            .write_stdin(BODY)
+            .output()
+            .unwrap();
+
+        // Assert
+        assert_eq!(output.status.code(), Some(3));
+        let body = json_line(&output.stdout);
+        assert_eq!(body["fallback"], true);
+        assert_eq!(body["error"], "timeout: global (HTTP 200)");
     }
 
     /// The token-limit rejection writes exactly one rejected log row, no error row.

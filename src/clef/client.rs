@@ -155,8 +155,14 @@ impl Clef {
                     let wait = (response.headers().get("retry-after"))
                         .and_then(|v| v.to_str().ok())
                         .and_then(retry_after);
-                    let payload: Value = response.body_mut().read_json().unwrap_or(Value::Null);
-                    let result = unwrap_envelope(status, &payload, &self.model);
+                    // `read_json` reports a timeout in a chunked body as a JSON error.
+                    let read = (response.body_mut().read_to_vec())
+                        .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?));
+                    let result = match &read {
+                        Ok(payload) => unwrap_envelope(status, payload, &self.model),
+                        Err(e) => Err(format!("{e} (HTTP {status})")),
+                    };
+                    let payload = read.unwrap_or(Value::Null);
                     if status != 429 || quota_exhausted(&payload) {
                         let rejected = matches!(status, 400 | 413 | 422) && payload.is_object();
                         break result.map_err(|text| CallError { rejected, text });
